@@ -20,7 +20,9 @@ from ortools.sat.python import cp_model
 import roster
 
 
-def build(inst):
+def build(inst, limits=None):
+    """Without `limits`, minimises the objective. With (highest, total), only finds a roster within
+    these limits, where None is no limit."""
     m = cp_model.CpModel()
     people, days, shifts = range(inst.people), range(inst.days), range(len(inst.shifts))
     x = [[[m.new_bool_var("") for _ in shifts] for _ in days] for _ in people]
@@ -78,8 +80,19 @@ def build(inst):
     for costs in broken:
         m.add(sum(costs) <= worst)
     weight = len(inst.prefs) + 1
-    m.minimize(weight * worst + sum(c for costs in broken for c in costs))
+    total = sum(c for costs in broken for c in costs)
+    if limits is None:
+        m.minimize(weight * worst + total)
+    else:
+        for value, limit in zip((worst, total), limits):
+            if limit is not None:
+                m.add(value <= limit)
     return m, x, weight
+
+
+def plan_of(solver, x):
+    return [[next((s for s, v in enumerate(day) if solver.boolean_value(v)), None) for day in row]
+            for row in x]
 
 
 class Trace(cp_model.CpSolverSolutionCallback):
@@ -108,8 +121,7 @@ def run(inst, limit, workers, seed):
     bound = max(0, round(solver.best_objective_bound))
     row["worst_bound"] = bound // weight
     if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-        plan = [[next((s for s, v in enumerate(day) if solver.boolean_value(v)), None) for day in row_]
-                for row_ in x]
+        plan = plan_of(solver, x)
         errors = roster.check(inst, plan)
         if errors:
             raise SystemExit("invalid roster:\n" + "\n".join(errors[:20]))

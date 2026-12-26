@@ -62,6 +62,8 @@ flowchart LR
 | `probe.blood` | Probing: assumes each variable both ways and keeps what must follow |
 | `solver.blood` | Conflict-driven clause learning, restarts, clause deletion, vivification |
 | `walk.blood` | Local search that improves the initial values for the search |
+| `linear.blood` | Native counting constraints for the search |
+| `roster.blood` | Roster files, and their rules as constraints |
 | `main.blood` | `solve` function and command line |
 
 ## Benchmarks
@@ -105,8 +107,8 @@ additional formulas, such as factoring, graph colouring and pigeonhole problems.
 
 ### Staff rosters
 
-Staff rostering is the first planned use. This solver cannot read rosters yet, so these are the
-CP-SAT results that it must match. `bench/roster.py` writes invented rosters with a fixed seed: 50 people,
+Staff rostering is the first planned use. This solver can find a roster within given limits, but it
+cannot minimise yet. These are the CP-SAT results that it must match. `bench/roster.py` writes invented rosters with a fixed seed: 50 people,
 8 shift types, exact cover levels, and 5 preferences a week for each person. The rules come from the
 [Working Time Regulations 1998](https://www.legislation.gov.uk/uksi/1998/1833/contents). The file
 gives the rules, the format and the simplifications.
@@ -135,10 +137,32 @@ for seed in 1 2 3; do python bench/roster.py rosters --seed $seed; done
 python bench/roster_cpsat.py rosters/*.txt --json results.json
 ```
 
+#### Yes/no questions
+
+`satsolver roster FILE [--worst N] [--total N]` finds a roster that obeys the rules, with at most `N`
+broken preferences for each person, or in total. It uses native counting constraints and one thread.
+`bench/roster_compare.py` asks both solvers the same questions, without an objective. Times are in
+seconds for seeds 1, 2 and 3. "-" means no answer within 60 s, or 300 s for 26 weeks.
+
+| Weeks | Question | This solver | CP-SAT, 1 worker | CP-SAT, all cores |
+|---|---|---|---|---|
+| 1 | Rules only | 0.06, 0.05, 0.08 | 0.19, 0.12, 0.17 | 0.07, 0.06, 0.07 |
+| 1 | Highest count at the optimum | 0.04, 0.03, 0.07 | 0.39, 0.40, 0.31 | 0.08, 0.08, 0.07 |
+| 1 | Total at the optimum too | 2.7, 43.8, 1.5 | 0.19, 0.18, 0.15 | |
+| 1 | Total below the optimum (impossible) | -, -, 0.06 | 0.13, 0.13, 0.09 | |
+| 4 | Rules only | 0.44, 0.50, 0.41 | 1.0, 1.4, 0.8 | 0.27, 0.27, 0.26 |
+| 4 | Highest count at the optimum | 0.28, 0.24, 1.2 | 4.4, 5.9, 5.3 | 0.30, 0.29, 0.30 |
+| 4 | Total at the optimum too | -, 16.1, - | 7.2, 7.6, 7.3 | |
+| 4 | Total below the optimum (impossible) | -, -, - | 3.3, 13.2, 10.5 | |
+| 26 | Rules only | 0.5, 1.9, 1.4 | -, -, - | 45.1, 7.7, 7.8 |
+
+This solver is faster at finding valid rosters, and much slower when the total is limited.
+
 ## Limits
 
-- It accepts CNF formulas only. It has no integer variables, objectives or global constraints,
-  so it does not replace CP-SAT for scheduling or optimisation.
+- It accepts CNF formulas and staff rosters only. It has no integer variables, objectives or global constraints,
+  so it does not replace CP-SAT for scheduling or optimisation. The roster command has counting
+  constraints, but no objective.
 - It has no time limit option, and it uses one thread.
 - It does not write a proof for an unsatisfiable result.
 
