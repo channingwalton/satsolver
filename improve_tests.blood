@@ -1,0 +1,78 @@
+namespace satsolver
+
+/// A random roster for 6 people that has a solution: the cover comes from a valid plan.
+fn random_roster(mut r: Rng, days: u64) -> Roster {
+    let x = Roster { people: 6, days, shifts: [Shift { start: 420, end: 900 }, Shift { start: 840, end: 1320 }, Shift { start: 1320, end: 1860 }] }
+    x.cover = Vec.filled(days * 3, 0u64)
+    x.wishes = Vec.filled(6 * days, Option<Wish>.None)
+    for d in 0..days {
+        for p in 0..6u64 {
+            // Each person has one shift type for the whole roster, and works five days in seven.
+            if (d + p) % 7 < 5 {
+                x.cover[d * 3 + p % 3] += 1
+            }
+            let k = r.below(6)
+            if k < 3 {
+                x.wishes[p * days + d] = .Some(.Want { shift: k })
+            } else if k == 3 {
+                x.wishes[p * days + d] = .Some(.Off)
+            } else if k == 4 {
+                x.wishes[p * days + d] = .Some(.Avoid { shift: r.below(3) })
+            }
+        }
+    }
+    move x
+}
+
+/// Checks a whole plan with the constraints of the full model.
+fn obeys(r: Roster, plan: Vec<u8>) -> bool {
+    let b = r.whole()
+    let s = r.block_solver(b, [])
+    for p in 0..r.people {
+        for d in 0..r.days {
+            s.add_clause([r.lit(b, p, d, plan[p * r.days + d].to_u64())])
+        }
+    }
+    s.solve(std.u64.MAX) == Status.Sat
+}
+
+fn possible(r: Roster, limits: Limits) -> bool {
+    let s = r.solver(limits)
+    s.solve(std.u64.MAX) == Status.Sat
+}
+
+test "improvement keeps the roster valid and the counts correct" {
+    let r = Rng { x: 90210 }
+    for round in 0..24u64 {
+        let x = random_roster(mut r, 7 * (1 + round % 4))
+        let s = x.solver(Limits {})
+        assert s.solve(std.u64.MAX) == Status.Sat
+        let m = Improver.new(x, x.plan(s), round + 1)
+        let score = m.score()
+        for k in 0..150u64 {
+            let _ = m.round(x, k % m.shapes.len(), k % 3 == 0, k % 2, 200)
+            assert !score.better(m.best_score)
+            score = m.best_score
+        }
+        assert obeys(x, m.plan) && obeys(x, m.best)
+        assert Improver.new(x, m.plan, 1).score() == m.score()
+        assert Improver.new(x, m.best, 1).score() == score
+    }
+}
+
+test "improvement reaches the proven optimum of small rosters" {
+    let r = Rng { x: 1066 }
+    for round in 0..8u64 {
+        let x = random_roster(mut r, 7)
+        let s = x.solver(Limits {})
+        assert s.solve(std.u64.MAX) == Status.Sat
+        let m = Improver.new(x, x.plan(s), round + 1)
+        for k in 0..600u64 {
+            let _ = m.round(x, k % m.shapes.len(), k % 3 == 0, k % 5, 1000)
+        }
+        let score = m.best_score
+        assert possible(x, Limits { worst: .Some(score.worst), total: .Some(score.total) })
+        assert score.worst == 0 || !possible(x, Limits { worst: .Some(score.worst - 1) })
+        assert score.total == 0 || !possible(x, Limits { worst: .Some(score.worst), total: .Some(score.total - 1) })
+    }
+}

@@ -36,9 +36,12 @@ fn render_model(model: Vec<bool>) -> std.bytes.Bytes {
     move out
 }
 
-/// Finds a roster that obeys the rules and the limits. Usage: see `main`.
+/// Finds a roster that obeys the rules and the limits. `--minimise` then improves it for a time,
+/// without the limits, and writes each better score to the error output.
 fn solve_roster(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
     let limits = Limits {}
+    let seconds: u64 = 0
+    let seed: u64 = 1
     let i: u64 = 2
     while i + 1 < args.len() {
         let n = number(args, i + 1)?
@@ -46,6 +49,10 @@ fn solve_roster(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails 
             limits.worst = .Some(n)
         } else if args[i] == "--total" {
             limits.total = .Some(n)
+        } else if args[i] == "--minimise" {
+            seconds = n
+        } else if args[i] == "--seed" {
+            seed = n
         } else {
             std.sys.Stdio.eprintln(USAGE)
             return 2
@@ -63,17 +70,23 @@ fn solve_roster(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails 
     std.sys.Stdio.write_out("c conflicts ${st.conflicts} decisions ${st.decisions} propagations ${st.propagations} vivified ${st.vivified}/${st.vivify_tried}\n")?
     if status == Status.Sat {
         std.sys.Stdio.write_out("s SATISFIABLE\n")?
-        std.sys.Stdio.write_out(r.render(s.model()).view_of())?
+        let plan = r.plan(s)
+        if seconds > 0 {
+            let m = Improver.new(r, plan, seed)
+            m.run(r, t0 + seconds * 1000000000) { now => std.sys.Stdio.eprintln("c ${(std.perf.now_ns() - t0) / 1000000} ms highest ${now.worst} total ${now.total}") }
+            plan = m.best.clone()
+        }
+        std.sys.Stdio.write_out(r.render(plan).view_of())?
         return 10
     }
     std.sys.Stdio.write_out("s UNSATISFIABLE\n")?
     20
 }
 
-const USAGE: str = "usage: satsolver FILE.cnf [--quiet]\n       satsolver roster FILE [--worst N] [--total N]"
+const USAGE: str = "usage: satsolver FILE.cnf [--quiet]\n       satsolver roster FILE [--worst N] [--total N] [--minimise SECONDS] [--seed N]"
 
 /// Usage: satsolver FILE.cnf [--quiet]
-///        satsolver roster FILE [--worst N] [--total N]
+///        satsolver roster FILE [--worst N] [--total N] [--minimise SECONDS] [--seed N]
 /// Exit status: 10 satisfiable, 20 unsatisfiable, 0 unknown, 2 usage error, 3 wrong model.
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host } {

@@ -145,7 +145,7 @@ test "a small roster obeys the rest rule and the limits" {
     let r = parse_roster(SMALL_ROSTER)?
     let s = r.solver(Limits { total: .Some(1) })
     assert s.solve(std.u64.MAX) == Status.Sat
-    assert r.render(s.model()).to_str()?.lines().len() == 2
+    assert r.render(r.plan(s)).to_str()?.lines().len() == 2
     let t = r.solver(Limits { total: .Some(0) })
     assert t.solve(std.u64.MAX) == Status.Unsat
 }

@@ -1,0 +1,209 @@
+// Large neighbourhood search: frees a small block of a valid roster, keeps the rest, and asks the
+// search engine for a better block. The objective is the highest personal count of broken
+// preferences, then the total count.
+namespace satsolver
+
+@derive(Copy)
+struct Dice { x: u64 }
+
+@overflow(wrap)
+fn Dice.below(mut r: Dice, n: u64) -> u64 {
+    r.x = r.x ^ (r.x << 13)
+    r.x = r.x ^ (r.x >> 7)
+    r.x = r.x ^ (r.x << 17)
+    ((r.x * 2685821657736338717) >> 32) % n
+}
+
+/// A size of block, and how well it works: the gain for each unit of search time.
+@derive(Copy)
+struct Shape { people: u64, days: u64, rate: f64, tried: u64 }
+
+@derive(Copy, Eq, Show)
+pub struct Score { pub worst: u64, pub total: u64 }
+
+pub struct Improver {
+    // The current plan. It can be worse than `best`, to leave a local optimum.
+    plan: Vec<u8>
+    pub best: Vec<u8>
+    pub best_score: Score
+    // The broken preferences of each person.
+    counts: Vec<u64>
+    shapes: Vec<Shape>
+    dice: Dice
+    pub rounds: u64
+}
+
+pub fn Improver.new(r: Roster, plan: Vec<u8>, seed: u64) -> Improver {
+    let counts: Vec<u64> = []
+    for p in 0..r.people {
+        let n: u64 = 0
+        for d in 0..r.days {
+            if r.breaks(p, d, plan[p * r.days + d].to_u64()) {
+                n += 1
+            }
+        }
+        counts.push(n)
+    }
+    let shapes: Vec<Shape> = []
+    for (people, days) in [(50u64, 1u64), (50u64, 2u64), (30u64, 3u64), (20u64, 5u64), (14u64, 7u64), (10u64, 14u64), (5u64, 28u64)] {
+        let n = std.num.min(people, r.people)
+        shapes.push(Shape { people: n, days: std.num.min(days, r.days), rate: 1.0e9, tried: 0 })
+    }
+    let m = Improver { plan: plan.clone(), best: plan.clone(), best_score: Score { worst: 0, total: 0 }, counts, shapes, dice: Dice { x: seed * 7919 + 88172645463325252 }, rounds: 0 }
+    m.best_score = m.score()
+    m
+}
+
+pub fn Score.better(a: Score, b: Score) -> bool {
+    a.worst < b.worst || (a.worst == b.worst && a.total < b.total)
+}
+
+pub fn Improver.score(m: Improver) -> Score {
+    let s = Score { worst: 0, total: 0 }
+    for n in m.counts {
+        s.worst = std.num.max(s.worst, n)
+        s.total += n
+    }
+    s
+}
+
+/// Chooses the days at random, and prefers people with a broken preference on these days.
+fn Improver.choose(mut m: Improver, r: Roster, shape: Shape, balance: bool, worst: u64) -> Block {
+    let from = m.dice.below(r.days - shape.days + 1)
+    let to = from + shape.days
+    let keyed: Vec<u64> = []
+    for p in 0..r.people {
+        let key = m.dice.below(1000)
+        for d in from..to {
+            if r.breaks(p, d, m.plan[p * r.days + d].to_u64()) {
+                // A balance round needs one person with too many, and others who can take one more.
+                key += if !balance { 300u64 } else if m.counts[p] == worst { 1000u64 } else { 0u64 }
+            }
+        }
+        keyed.push((key << 32) | p)
+    }
+    keyed.sort_unstable()
+    keyed.reverse()
+    Block { people: [keyed[i] & 4294967295 for i in 0..shape.people], from, to }
+}
+
+/// Tries one block of the shape `at`. With `balance`, somebody with the highest count must get a
+/// lower count, and the total can increase by `extra`. Without it, the total must decrease.
+fn Improver.round(mut m: Improver, r: Roster, at: u64, balance: bool, extra: u64, conflicts: u64) -> bool {
+    m.rounds += 1
+    let before = m.score()
+    let b = m.choose(r, m.shapes[at], balance, before.worst)
+    let n = b.people.len()
+    let inside: u64 = 0
+    let victim = n
+    let old: Vec<u64> = []
+    for i in 0..n {
+        let p = b.people[i]
+        let count: u64 = 0
+        for d in b.from..b.to {
+            if r.breaks(p, d, m.plan[p * r.days + d].to_u64()) {
+                count += 1
+            }
+        }
+        if victim == n && count > 0 && m.counts[p] == before.worst {
+            victim = i
+        }
+        old.push(count)
+        inside += count
+    }
+    if inside == 0 || (balance && victim == n) {
+        return false
+    }
+    let s = r.block_solver(b, m.plan)
+    let all: Vec<u32> = []
+    for i in 0..n {
+        let mine = r.broken(b, i)
+        // Nobody can go above the highest count. In a balance round, nobody can newly reach it.
+        let outside = m.counts[b.people[i]] - old[i]
+        let cap = if balance && (i == victim || m.counts[b.people[i]] < before.worst) { before.worst - 1 } else { before.worst }
+        s.add_at_most_count(mine, cap - outside)
+        for l in mine {
+            all.push(l)
+        }
+        // The search starts near the current roster.
+        for d in b.from..b.to {
+            for k in 0..r.shifts.len() + 1 {
+                let now = m.plan[b.people[i] * r.days + d].to_u64() == k
+                s.saved[(r.lit(b, i, d, k) >> 1).to_u64()] = if now { 1i8 } else { -1i8 }
+            }
+        }
+    }
+    s.add_at_most_count(all, if balance { inside + extra } else { inside - 1 })
+    let found = false
+    while s.solve(s.stats.conflicts + conflicts) == Status.Sat {
+        found = true
+        r.store(s, b, mut m.plan)
+        let now: u64 = 0
+        for l in all {
+            if s.vals[l.to_u64()] > 0 {
+                now += 1
+            }
+        }
+        if now == 0 {
+            break
+        }
+        s.backtrack(0)
+        s.add_at_most_count(all, now - 1)
+    }
+    if found {
+        for i in 0..n {
+            let p = b.people[i]
+            m.counts[p] -= old[i]
+            for d in b.from..b.to {
+                if r.breaks(p, d, m.plan[p * r.days + d].to_u64()) {
+                    m.counts[p] += 1
+                }
+            }
+        }
+        let score = m.score()
+        if score.better(m.best_score) {
+            m.best_score = score
+            m.best = m.plan.clone()
+        }
+    }
+    found
+}
+
+/// Improves the plan until the time `deadline`, in nanoseconds. Calls `report` for each new best.
+pub fn Improver.run(mut m: Improver, r: Roster, deadline: u64, report: Score -> () from { report }) {
+    let turn: u64 = 0
+    let quiet: u64 = 0
+    while m.best_score.total > 0 {
+        let start = std.perf.now_ns()
+        if start >= deadline {
+            break
+        }
+        turn += 1
+        // Usually the shape with the best recent rate, sometimes a random one.
+        let at = m.dice.below(m.shapes.len())
+        if m.dice.below(100) < 70 {
+            for i in 0..m.shapes.len() {
+                if m.shapes[i].rate > m.shapes[at].rate {
+                    at = i
+                }
+            }
+        }
+        let balance = turn % 3 == 0
+        // Without recent progress, some balance rounds can pay with a higher total.
+        let extra = if quiet > 200 && turn % 4 == 0 { 1 + m.dice.below(2) } else { 0u64 }
+        let before = m.score().total
+        let best = m.best_score
+        let _ = m.round(r, at, balance, extra, 1000)
+        quiet += 1
+        if !balance {
+            let gain = (before - m.score().total).to_f64()
+            let rate = gain * 1.0e9 / (std.perf.now_ns() - start).to_f64()
+            m.shapes[at].tried += 1
+            m.shapes[at].rate = if m.shapes[at].tried < 10 { rate + 1.0 } else { m.shapes[at].rate * 0.9 + rate * 0.1 }
+        }
+        if m.best_score != best {
+            quiet = 0
+            report(m.best_score)
+        }
+    }
+}
