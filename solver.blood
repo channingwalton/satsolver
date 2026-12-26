@@ -120,6 +120,7 @@ pub struct Solver {
     viv_ticks: u64
     viv_turn: u64
     walk_ticks: u64
+    linear: Linear
     pub stats: Stats
 }
 
@@ -185,6 +186,7 @@ pub fn Solver.new(nvars: u64) -> Solver {
         viv_ticks: 0
         viv_turn: 0
         walk_ticks: 0
+        linear: Linear {}
         stats: Stats {}
     }
     for v in 0..nvars {
@@ -382,6 +384,9 @@ fn Solver.backtrack(mut s: Solver, to: u64) {
         return
     }
     let keep = s.lim[to].to_u64()
+    if s.linear.len() > 0 {
+        s.uncount(keep)
+    }
     let i = s.trail.len()
     while i > keep {
         i -= 1
@@ -403,12 +408,31 @@ fn Solver.backtrack(mut s: Solver, to: u64) {
     s.qhead = keep
 }
 
-/// Propagates all pending assignments. Returns the conflicting clause, or `NONE`.
+/// Propagates all pending assignments. Returns the conflicting clause or constraint, or `NONE`.
 fn Solver.propagate(mut s: Solver) -> u32 {
-    s.propagate_impl(false, NONE)
+    let confl = s.propagate_impl(false, NONE)
+    while confl == NONE && s.linear.head < s.trail.len() && s.linear.len() > 0 {
+        confl = s.propagate_linear()
+        if confl == NONE {
+            confl = s.propagate_impl(false, NONE)
+        }
+    }
+    confl
 }
 
 /// Propagates, but does not use clause `ignore`. Vivification needs this.
+fn Solver.propagate_without(mut s: Solver, ignore: u32) -> u32 {
+    let confl = s.propagate_impl(true, ignore)
+    while confl == NONE && s.linear.head < s.trail.len() && s.linear.len() > 0 {
+        confl = s.propagate_linear()
+        if confl == NONE {
+            confl = s.propagate_impl(true, ignore)
+        }
+    }
+    confl
+}
+
+/// Propagates through the clauses only.
 @inline(always)
 fn Solver.propagate_impl(mut s: Solver, probing: bool, ignore: u32) -> u32 {
     let confl = NONE
@@ -563,7 +587,7 @@ fn Solver.redundant(mut s: Solver, l: u32, depth: u64) -> bool {
     if r == NONE || m == POISON || depth > 400 || s.stamp[s.level[v].to_u64()] != s.stamp_now {
         return false
     }
-    let c = r.to_u64()
+    let c = s.reason_clause(v).to_u64()
     let end = c + HEADER + s.arena[c].to_u64()
     let res = true
     let k = c + HEADER
@@ -629,7 +653,7 @@ fn Solver.analyze(mut s: Solver, confl: u32) -> u32 {
         if open == 0 {
             break
         }
-        c = s.reason[(p >> 1).to_u64()]
+        c = s.reason_clause((p >> 1).to_u64())
     }
     s.learnt[0] = p ^ 1
 
@@ -675,7 +699,7 @@ fn Solver.analyze(mut s: Solver, confl: u32) -> u32 {
 /// Adds the variables in the reasons of the learnt literals to the bump set.
 fn Solver.mark_reason_side(mut s: Solver) {
     for q in s.learnt {
-        let r = s.reason[(q >> 1).to_u64()]
+        let r = s.reason_clause((q >> 1).to_u64())
         if r == NONE {
             continue
         }
@@ -730,8 +754,9 @@ fn Solver.update_target(mut s: Solver) {
     }
 }
 
-fn Solver.on_conflict(mut s: Solver, confl: u32) {
+fn Solver.on_conflict(mut s: Solver, why: u32) {
     s.stats.conflicts += 1
+    let confl = s.conflict_clause(why)
     if s.stable {
         s.update_target()
     }
@@ -744,9 +769,11 @@ fn Solver.on_conflict(mut s: Solver, confl: u32) {
     s.backtrack(to)
     let lits = std.mem.take(mut s.learnt)
     if unit {
+        s.forget_reasons()
         s.assign(lits[0], NONE)
     } else {
         s.subsume_recent(lits, confl)
+        s.forget_reasons()
         let c = s.alloc(lits, true, glue)
         s.assign(lits[0], c)
     }
@@ -878,7 +905,7 @@ fn Solver.maybe_rephase(mut s: Solver) {
     }
     s.target_len = 0
     s.best_len = 0
-    if kind % 2 == 0 {
+    if kind % 2 == 0 && s.linear.len() == 0 {
         // Local search gets a few percent of the search effort.
         let budget = std.num.min((s.ticks - s.walk_ticks) / 10, 20000000u64)
         s.walk_ticks = s.ticks
@@ -975,7 +1002,7 @@ fn Solver.collect(mut s: Solver) {
     // A clause that eager subsumption deleted can be a reason. Keep it until the next time.
     for l in s.trail {
         let v = (l >> 1).to_u64()
-        if s.level[v] > 0 && s.reason[v] != NONE {
+        if s.level[v] > 0 && s.reason[v] < LINEAR {
             let i = s.reason[v].to_u64() + 1
             s.arena[i] = s.arena[i] & (NONE ^ DELETED)
         }
@@ -1023,7 +1050,7 @@ fn Solver.collect(mut s: Solver) {
         let v = (l >> 1).to_u64()
         if s.level[v] == 0 {
             s.reason[v] = NONE
-        } else if s.reason[v] != NONE {
+        } else if s.reason[v] < LINEAR {
             s.reason[v] = old[s.reason[v].to_u64()]
         }
     }
@@ -1306,7 +1333,7 @@ fn Solver.vivify_clause(mut s: Solver, c: u32, count: Vec<u32>, mut lits: Vec<u3
         }
         if val == 0 {
             s.decide_lit(l ^ 1)
-            confl = s.propagate_impl(true, c)
+            confl = s.propagate_without(c)
             if confl != NONE {
                 break
             }
@@ -1320,7 +1347,7 @@ fn Solver.vivify_clause(mut s: Solver, c: u32, count: Vec<u32>, mut lits: Vec<u3
             s.mark[(implied >> 1).to_u64()] = SEEN
             s.minimized.push(implied >> 1)
         } else {
-            s.mark_clause(confl)
+            s.mark_clause(s.conflict_clause(confl))
         }
         let idx = s.trail.len()
         let floor = if s.lim.len() > 0 { s.lim[0].to_u64() } else { idx }
@@ -1330,12 +1357,13 @@ fn Solver.vivify_clause(mut s: Solver, c: u32, count: Vec<u32>, mut lits: Vec<u3
             let v = (q >> 1).to_u64()
             if s.mark[v] == SEEN {
                 if s.reason[v] != NONE {
-                    s.mark_clause(s.reason[v])
+                    s.mark_clause(s.reason_clause(v))
                 } else if q != implied {
                     kept.push(q ^ 1)
                 }
             }
         }
+        s.forget_reasons()
         for v in s.minimized {
             s.mark[v.to_u64()] = 0
         }
@@ -1378,7 +1406,10 @@ pub fn Solver.solve(mut s: Solver, max_conflicts: u64) -> Status {
         s.ok = false
         return .Unsat
     }
-    s.walk(std.num.clamp(s.arena.len() * 5, 200000u64, 10000000u64))
+    // The local search reads clauses only, so its phases are of no use with linear constraints.
+    if s.linear.len() == 0 {
+        s.walk(std.num.clamp(s.arena.len() * 5, 200000u64, 10000000u64))
+    }
     while true {
         let confl = s.propagate()
         if confl != NONE {

@@ -1,0 +1,158 @@
+namespace satsolver
+
+/// A constraint for the tests: the weights of the true literals sum to at most `bound`.
+struct AtMost { lits: Vec<u32>, weights: Vec<u32>, bound: u32 }
+
+fn AtMost.holds(c: AtMost, model: Vec<bool>) -> bool {
+    let sum: u32 = 0
+    for k in 0..c.lits.len() {
+        if model[(c.lits[k] >> 1).to_u64()] == ((c.lits[k] & 1) == 0) {
+            sum += c.weights[k]
+        }
+    }
+    sum <= c.bound
+}
+
+fn all_hold(f: Cnf, cs: Vec<AtMost>, model: Vec<bool>) -> bool {
+    for c in cs {
+        if !c.holds(model) {
+            return false
+        }
+    }
+    f.satisfied_by(model)
+}
+
+fn random_at_most(mut r: Rng, nvars: u64, size: u64, wmax: u64) -> AtMost {
+    let lits: Vec<u32> = []
+    let weights: Vec<u32> = []
+    let used: Vec<bool> = Vec.filled(nvars, false)
+    let total: u64 = 0
+    while lits.len() < size {
+        let l = r.below(nvars * 2)
+        if !used[l >> 1] {
+            used[l >> 1] = true
+            let w = 1 + r.below(wmax)
+            lits.push(l.to_u32())
+            weights.push(w.to_u32())
+            total += w
+        }
+    }
+    AtMost { lits, weights, bound: (total / 4 + r.below(total / 3 + 1)).to_u32() }
+}
+
+fn load(f: Cnf, cs: Vec<AtMost>, linear_first: bool) -> Solver {
+    let s = Solver.new(f.nvars)
+    for pass in 0..2u64 {
+        if (pass == 0) == linear_first {
+            for c in cs {
+                s.add_at_most(c.lits, c.weights, c.bound)
+            }
+        } else {
+            for i in 0..f.len() {
+                s.add_clause(f.clause(i))
+            }
+        }
+    }
+    s
+}
+
+test "linear constraints agree with brute force" {
+    let r = Rng { x: 6502 }
+    let sat: u64 = 0
+    for round in 0..3000u64 {
+        let n = 4 + r.below(7)
+        let f = random_cnf(mut r, n, r.below(n * 3), 1 + round % 3, 3)
+        let cs: Vec<AtMost> = []
+        for _k in 0..1 + r.below(5) {
+            let size = 2 + r.below(n - 1)
+            cs.push(random_at_most(mut r, n, size, 1 + (round % 2) * 6))
+        }
+        let expected = false
+        for bits in 0..(1u64 << n) {
+            let model: Vec<bool> = [((bits >> v) & 1) == 1 for v in 0..n]
+            if all_hold(f, cs, model) {
+                expected = true
+                break
+            }
+        }
+        let s = load(f, cs, round % 4 < 2)
+        let status = s.solve(std.u64.MAX)
+        assert status == (if expected { Status.Sat } else { Status.Unsat })
+        if expected {
+            assert all_hold(f, cs, s.model())
+            sat += 1
+        }
+    }
+    assert sat > 500 && sat < 2500
+}
+
+/// The same constraints as clauses: each minimal set of literals that exceeds the bound.
+fn count_as_clauses(mut f: Cnf, c: AtMost, from: u64, chosen: Vec<u32>) {
+    if chosen.len().to_u32() == c.bound + 1 {
+        f.add(chosen)
+        return
+    }
+    for k in from..c.lits.len() {
+        let next = chosen.clone()
+        next.push(c.lits[k] ^ 1)
+        count_as_clauses(mut f, c, k + 1, next)
+    }
+}
+
+test "long searches agree with a clause encoding" {
+    let r = Rng { x: 31337 }
+    let sat: u64 = 0
+    let reductions: u64 = 0
+    for _round in 0..16u64 {
+        let f = random_cnf(mut r, 130, 400, 3, 3)
+        let g = f.clone()
+        let cs: Vec<AtMost> = []
+        for _k in 0..14u64 {
+            let c = random_at_most(mut r, 130, 9, 1)
+            c.bound = 3
+            count_as_clauses(mut g, c, 0, [])
+            cs.push(move c)
+        }
+        let s = load(f, cs, true)
+        let status = s.solve(std.u64.MAX)
+        assert status == solve(g, std.u64.MAX).status
+        if status == Status.Sat {
+            assert all_hold(f, cs, s.model())
+            sat += 1
+        }
+        reductions += s.stats.reductions
+    }
+    assert sat > 1 && sat < 15
+    assert reductions > 10
+}
+
+test "counts at the limits" {
+    let s = Solver.new(4)
+    s.add_at_least_count([0u32, 2, 4, 6], 4)
+    assert s.solve(std.u64.MAX) == Status.Sat
+    assert s.model() == [true, true, true, true]
+    s.add_at_most_count([0u32, 2, 4, 6], 3)
+    assert s.solve(std.u64.MAX) == Status.Unsat
+    let t = Solver.new(2)
+    t.add_at_least_count([0u32, 2], 3)
+    assert t.solve(std.u64.MAX) == Status.Unsat
+}
+
+const SMALL_ROSTER: str = "roster 2 7\nshift late 840 1320\nshift early 420 900\ncover 0 0 1\ncover 1 1 1\npref 0 0 want 0\npref 1 1 off\n"
+
+test "a small roster obeys the rest rule and the limits" {
+    // One person works late on day 0. The other must work early on day 1, which breaks a wish.
+    let r = parse_roster(SMALL_ROSTER)?
+    let s = r.solver(Limits { total: .Some(1) })
+    assert s.solve(std.u64.MAX) == Status.Sat
+    assert r.render(s.model()).to_str()?.lines().len() == 2
+    let t = r.solver(Limits { total: .Some(0) })
+    assert t.solve(std.u64.MAX) == Status.Unsat
+}
+
+test "the roster parser rejects bad text" {
+    for text in ["roster 2", "roster 1 1\nshift a 0 480\ncover 0 1 1\n", "roster 1 1\nshift a 0 480\ncover 0 0 1\npref 0 0 wish\n", "roster 1 x\n"] {
+        let r: Option<Roster> = try parse_roster(text)
+        assert r.is_none()
+    }
+}

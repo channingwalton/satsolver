@@ -1,0 +1,241 @@
+// Staff rosters: the file format and the rules of `bench/roster.py`, as clauses and counts.
+namespace satsolver
+
+const DAY: u64 = 1440
+const DAILY_REST: u64 = 660
+const WEEKLY_LIMIT: u64 = 2880
+const REFERENCE_DAYS: u64 = 119
+
+/// Times are minutes after midnight. An `end` above `DAY` is on the next day.
+@derive(Copy)
+pub struct Shift { start: u64, end: u64 }
+
+@derive(Copy, Eq)
+pub enum Wish { Off, Want { shift: u64 }, Avoid { shift: u64 } }
+
+@derive(Copy)
+pub struct Pref { person: u64, day: u64, wish: Wish }
+
+pub struct Roster {
+    pub people: u64 = 0
+    pub days: u64 = 0
+    shifts: Vec<Shift> = []
+    /// The number of people for each day and shift, at `day * shifts + shift`.
+    cover: Vec<u64> = []
+    prefs: Vec<Pref> = []
+}
+
+/// Limits on the broken preferences: the highest personal count, and the total.
+pub struct Limits {
+    pub worst: Option<u64> = .None
+    pub total: Option<u64> = .None
+}
+
+fn number(fields: Vec<str>, i: u64) -> u64 fails { std.Malformed } {
+    if i >= fields.len() {
+        fail std.Malformed { at: i }
+    }
+    let parsed: Option<u64> = try std.num.parse_u64(fields[i])
+    let .Some(n) = parsed else {
+        fail std.Malformed { at: i }
+    }
+    n
+}
+
+priv fn number_below(fields: Vec<str>, i: u64, end: u64) -> u64 fails { std.Malformed } {
+    let n = number(fields, i)?
+    if n >= end {
+        fail std.Malformed { at: i }
+    }
+    n
+}
+
+/// Parses the text that `bench/roster.py` writes. Shifts must come before cover and preferences.
+pub fn parse_roster(text: str) -> Roster fails { std.Malformed } {
+    let r = Roster {}
+    for line in text.lines() {
+        let f = line.trim().split(" ")
+        if f[0] == "" {
+            continue
+        }
+        if f[0] == "roster" {
+            r.people = number(f, 1)?
+            r.days = number(f, 2)?
+        } else if f[0] == "shift" {
+            let start = number_below(f, 2, DAY)?
+            r.shifts.push(Shift { start, end: number(f, 3)? })
+        } else if f[0] == "cover" {
+            let kinds = r.shifts.len()
+            if r.cover.len() == 0 {
+                r.cover = Vec.filled(r.days * kinds, 0u64)
+            }
+            let at = number_below(f, 1, r.days)? * kinds + number_below(f, 2, kinds)?
+            if at >= r.cover.len() {
+                fail std.Malformed { at }
+            }
+            r.cover[at] = number(f, 3)?
+        } else if f[0] == "pref" {
+            let person = number_below(f, 1, r.people)?
+            let day = number_below(f, 2, r.days)?
+            if f.len() < 4 {
+                fail std.Malformed { at: 3 }
+            }
+            let wish: Wish = .Off
+            if f[3] == "want" {
+                wish = .Want { shift: number_below(f, 4, r.shifts.len())? }
+            } else if f[3] == "avoid" {
+                wish = .Avoid { shift: number_below(f, 4, r.shifts.len())? }
+            } else if f[3] != "off" {
+                fail std.Malformed { at: 3 }
+            }
+            r.prefs.push(Pref { person, day, wish })
+        } else {
+            fail std.Malformed { at: 0 }
+        }
+    }
+    if r.cover.len() != r.days * r.shifts.len() {
+        fail std.Malformed { at: 0 }
+    }
+    r
+}
+
+/// The literal for "this person works this shift on this day". Shift `shifts.len()` is a day off.
+/// Index `shifts.len() + 1` is a free day that counts as weekly rest.
+fn Roster.lit(r: Roster, person: u64, day: u64, shift: u64) -> u32 {
+    (((person * r.days + day) * (r.shifts.len() + 2) + shift) * 2).to_u32()
+}
+
+/// Reports whether shift `b` starts too soon on the day after shift `a`.
+fn Roster.too_soon(r: Roster, a: u64, b: u64) -> bool {
+    DAY + r.shifts[b].start < r.shifts[a].end + DAILY_REST
+}
+
+/// The literal that is true when the preference is broken.
+fn Roster.broken(r: Roster, p: Pref) -> u32 {
+    match p.wish {
+        .Off => r.lit(p.person, p.day, r.shifts.len()) ^ 1,
+        .Want { shift } => r.lit(p.person, p.day, shift) ^ 1,
+        .Avoid { shift } => r.lit(p.person, p.day, shift),
+    }
+}
+
+/// Builds the search for a roster that obeys the rules and the limits.
+pub fn Roster.solver(r: Roster, limits: Limits) -> Solver {
+    let kinds = r.shifts.len()
+    let s = Solver.new(r.people * r.days * (kinds + 2))
+    // Most people do not work most shifts, so "no" is the better first guess.
+    for v in 0..s.nvars {
+        s.saved[v] = if v % (kinds + 2) < kinds { -1i8 } else { 1i8 }
+    }
+    let row: Vec<u32> = []
+    for d in 0..r.days {
+        for k in 0..kinds {
+            row.clear()
+            for p in 0..r.people {
+                row.push(r.lit(p, d, k))
+            }
+            s.add_at_most_count(row, r.cover[d * kinds + k])
+            s.add_at_least_count(row, r.cover[d * kinds + k])
+        }
+    }
+    let first = DAY
+    for k in r.shifts {
+        first = std.num.min(first, k.start)
+    }
+    for p in 0..r.people {
+        r.add_person(mut s, p, first)
+    }
+    let all: Vec<u32> = []
+    for p in 0..r.people {
+        let mine: Vec<u32> = [r.broken(q) for q in r.prefs if q.person == p]
+        if limits.worst is .Some(most) {
+            s.add_at_most_count(mine, most)
+        }
+        for l in mine {
+            all.push(l)
+        }
+    }
+    if limits.total is .Some(most) {
+        s.add_at_most_count(all, most)
+    }
+    s
+}
+
+/// The rules for one person. `first` is the earliest start of all shifts.
+fn Roster.add_person(r: Roster, mut s: Solver, p: u64, first: u64) {
+    let kinds = r.shifts.len()
+    let row: Vec<u32> = []
+    for d in 0..r.days {
+        row.clear()
+        for k in 0..kinds + 1 {
+            row.push(r.lit(p, d, k))
+        }
+        s.add_clause(row)
+        for a in 0..kinds + 1 {
+            for b in 0..a {
+                s.add_clause([r.lit(p, d, a) ^ 1, r.lit(p, d, b) ^ 1])
+            }
+        }
+        let rest = r.lit(p, d, kinds + 1)
+        s.add_clause([rest ^ 1, r.lit(p, d, kinds)])
+        for a in 0..kinds {
+            if d + 1 < r.days {
+                for b in 0..kinds {
+                    if r.too_soon(a, b) {
+                        s.add_clause([r.lit(p, d, a) ^ 1, r.lit(p, d + 1, b) ^ 1])
+                    }
+                }
+            }
+            // The 11 hours of daily rest must fit outside the free day.
+            if d > 0 && DAY + first < r.shifts[a].end + DAILY_REST {
+                s.add_clause([rest ^ 1, r.lit(p, d - 1, a) ^ 1])
+            }
+        }
+    }
+    // One weekly rest in a last single week, and two in each fortnight.
+    let from: u64 = 0
+    while from < r.days {
+        let to = std.num.min(from + 14, r.days)
+        let rests: Vec<u32> = [r.lit(p, d, kinds + 1) for d in from..to]
+        s.add_at_least_count(rests, (to - from) / 7)
+        from = to
+    }
+    // At most 48 hours a week on average, in each period of 17 weeks.
+    let span = std.num.min(r.days, REFERENCE_DAYS)
+    for a in 0..r.days - span + 1 {
+        let lits: Vec<u32> = []
+        let minutes: Vec<u32> = []
+        for d in a..a + span {
+            for k in 0..kinds {
+                lits.push(r.lit(p, d, k))
+                minutes.push((r.shifts[k].end - r.shifts[k].start).to_u32())
+            }
+        }
+        s.add_at_most(lits, minutes, (span * WEEKLY_LIMIT / 7).to_u32())
+    }
+}
+
+/// One line for each person: the shift on each day, or `-` for a day off.
+pub fn Roster.render(r: Roster, model: Vec<bool>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let kinds = r.shifts.len()
+    for p in 0..r.people {
+        out.push_str("v")
+        for d in 0..r.days {
+            out.push_str(" ")
+            let shift = kinds
+            for k in 0..kinds {
+                if model[(r.lit(p, d, k) >> 1).to_u64()] {
+                    shift = k
+                }
+            }
+            if shift == kinds {
+                out.push_str("-")
+            } else {
+                out.push_u64(shift)
+            }
+        }
+        out.push_str("\n")
+    }
+    move out
+}
