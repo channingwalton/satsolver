@@ -1,0 +1,117 @@
+namespace satsolver
+
+/// A formula in conjunctive normal form. Clause `i` is `lits[starts[i]..starts[i + 1]]`.
+/// Literal `2 * v` is variable `v` (from zero), and `2 * v + 1` is its negation.
+pub struct Cnf {
+    pub nvars: u64
+    pub lits: Vec<u32>
+    pub starts: Vec<u64>
+}
+
+pub fn Cnf.new(nvars: u64) -> Cnf {
+    Cnf { nvars, lits: [], starts: [0u64] }
+}
+
+pub fn Cnf.len(f: Cnf) -> u64 {
+    f.starts.len() - 1
+}
+
+pub fn Cnf.clause(f: Cnf, i: u64) -> [u32] {
+    f.lits.view_of()[f.starts[i]..f.starts[i + 1]]
+}
+
+/// Ends the clause that consists of all literals pushed since the last call.
+pub fn Cnf.end_clause(mut f: Cnf) {
+    f.starts.push(f.lits.len())
+}
+
+pub fn Cnf.add(mut f: Cnf, clause: [u32]) {
+    for l in clause {
+        f.lits.push(l)
+    }
+    f.end_clause()
+}
+
+/// Reports whether `model` (one value for each variable) satisfies every clause.
+pub fn Cnf.satisfied_by(f: Cnf, model: Vec<bool>) -> bool {
+    for i in 0..f.len() {
+        let sat = false
+        for l in f.clause(i) {
+            if model[(l >> 1).to_u64()] == ((l & 1) == 0) {
+                sat = true
+            }
+        }
+        if !sat {
+            return false
+        }
+    }
+    true
+}
+
+priv fn is_space(c: u8) -> bool {
+    c == 32 || (c >= 9 && c <= 13)
+}
+
+/// Parses DIMACS CNF text. Variables above the declared count increase the count.
+pub fn parse_dimacs(text: [u8]) -> Cnf fails { std.Malformed } {
+    let f = Cnf.new(0)
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        let c = text[i]
+        if is_space(c) {
+            i += 1
+        } else if c == 99 {
+            while i < n && text[i] != 10 {
+                i += 1
+            }
+        } else if c == 112 {
+            let field: u64 = 0
+            while i < n && text[i] != 10 {
+                while i < n && text[i] != 10 && is_space(text[i]) {
+                    i += 1
+                }
+                let value: u64 = 0
+                let start = i
+                while i < n && !is_space(text[i]) {
+                    if text[i] >= 48 && text[i] <= 57 && i - start < 10 {
+                        value = value * 10 + (text[i] - 48).to_u64()
+                    }
+                    i += 1
+                }
+                if field == 2 {
+                    f.nvars = value
+                }
+                field += 1
+            }
+        } else if c == 37 {
+            // SATLIB files end with a "%" line that is not part of the formula.
+            i = n
+        } else {
+            let neg = c == 45
+            if neg {
+                i += 1
+            }
+            let start = i
+            let value: u64 = 0
+            while i < n && text[i] >= 48 && text[i] <= 57 && i - start < 10 {
+                value = value * 10 + (text[i] - 48).to_u64()
+                i += 1
+            }
+            if i == start || (i < n && !is_space(text[i])) || value > 1000000000 {
+                fail std.Malformed { at: i }
+            }
+            if value == 0 {
+                f.end_clause()
+            } else {
+                f.nvars = std.num.max(f.nvars, value)
+                let l = (value - 1).to_u32() * 2
+                f.lits.push(if neg { l + 1 } else { l })
+            }
+        }
+    }
+    if f.lits.len() != f.starts[f.starts.len() - 1] {
+        fail std.Malformed { at: n }
+    }
+    f
+}

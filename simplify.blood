@@ -1,0 +1,592 @@
+// Variable elimination and subsumption follow SatELite (Een and Biere).
+namespace satsolver
+
+/// Preprocessing: unit propagation, subsumption, strengthening and bounded variable elimination.
+/// Clauses live in `lits`, sorted by literal, so two clauses merge in linear time.
+pub struct Simplifier {
+    nvars: u64
+    ok: bool
+    lits: Vec<u32>
+    start: Vec<u64>
+    size: Vec<u32>
+    dead: Vec<bool>
+    queued: Vec<bool>
+    sig: Vec<u64>
+    occ: Vec<Vec<u32>>
+    vals: Vec<i8>
+    units: Vec<u32>
+    queue: Vec<u32>
+    eliminated: Vec<bool>
+    touched: Vec<bool>
+    // Removed clauses for model reconstruction: the pivot, the other literals, then the size.
+    stack: Vec<u32>
+    // For each remaining variable, its original index.
+    names: Vec<u32>
+    steps: u64
+    limit: u64
+}
+
+/// How clause C relates to clause D.
+@derive(Copy, Eq)
+enum Relation { Nothing, Subsumes, Strengthens { lit: u32 } }
+
+const MAX_OCC: u64 = 600
+const MAX_RESOLVENT: u64 = 100
+
+fn Simplifier.from_cnf(f: Cnf) -> Simplifier {
+    let occ: Vec<Vec<u32>> = Vec.with_capacity(f.nvars * 2)
+    for _i in 0..f.nvars * 2 {
+        occ.push([])
+    }
+    let p = Simplifier {
+        nvars: f.nvars
+        ok: true
+        lits: Vec.with_capacity(f.lits.len() + f.lits.len() / 2)
+        start: Vec.with_capacity(f.len())
+        size: Vec.with_capacity(f.len())
+        dead: Vec.with_capacity(f.len())
+        queued: Vec.with_capacity(f.len())
+        sig: Vec.with_capacity(f.len())
+        occ
+        vals: Vec.filled(f.nvars * 2, 0i8)
+        units: []
+        queue: []
+        eliminated: Vec.filled(f.nvars, false)
+        touched: Vec.filled(f.nvars, true)
+        stack: []
+        names: []
+        steps: 0
+        limit: 0
+    }
+    let buf: Vec<u32> = []
+    for i in 0..f.len() {
+        buf.clear()
+        for l in f.clause(i) {
+            buf.push(l)
+        }
+        buf.sort()
+        p.add(buf)
+    }
+    p
+}
+
+/// Adds a clause whose literals are sorted. Drops duplicates, tautologies and false literals.
+fn Simplifier.add(mut p: Simplifier, sorted: Vec<u32>) {
+    let at = p.lits.len()
+    let sig: u64 = 0
+    for l in sorted {
+        let n = p.lits.len()
+        if p.vals[l.to_u64()] > 0 || (n > at && p.lits[n - 1] == (l ^ 1)) {
+            p.lits.truncate(at)
+            return
+        }
+        if p.vals[l.to_u64()] == 0 && (n == at || p.lits[n - 1] != l) {
+            p.lits.push(l)
+            sig = sig | (1u64 << ((l >> 1) & 63).to_u64())
+        }
+    }
+    let n = p.lits.len() - at
+    if n == 0 {
+        p.ok = false
+    } else if n == 1 {
+        let l = p.lits[at]
+        p.lits.truncate(at)
+        p.unit(l)
+    } else {
+        let c = p.start.len().to_u32()
+        p.start.push(at)
+        p.size.push(n.to_u32())
+        p.dead.push(false)
+        p.queued.push(true)
+        p.sig.push(sig)
+        p.queue.push(c)
+        for k in at..at + n {
+            let l = p.lits[k]
+            p.occ[l.to_u64()].push(c)
+            p.touched[(l >> 1).to_u64()] = true
+        }
+    }
+}
+
+fn Simplifier.unit(mut p: Simplifier, l: u32) {
+    if p.vals[l.to_u64()] < 0 {
+        p.ok = false
+    } else if p.vals[l.to_u64()] == 0 {
+        p.vals[l.to_u64()] = 1
+        p.vals[(l ^ 1).to_u64()] = -1
+        p.units.push(l)
+    }
+}
+
+/// Marks a clause as dead. Its entries stay in the occurrence lists until the next `live_occ`.
+fn Simplifier.kill(mut p: Simplifier, c: u32) {
+    let i = c.to_u64()
+    p.dead[i] = true
+    for k in p.start[i]..p.start[i] + p.size[i].to_u64() {
+        p.touched[(p.lits[k] >> 1).to_u64()] = true
+    }
+}
+
+/// Removes literal `l` from clause `c`, and from the occurrence list of `l`.
+fn Simplifier.strengthen(mut p: Simplifier, c: u32, l: u32) {
+    let i = c.to_u64()
+    let at = p.start[i]
+    let n = p.size[i].to_u64()
+    let j = at
+    let sig: u64 = 0
+    for k in at..at + n {
+        let q = p.lits[k]
+        if q != l {
+            p.lits[j] = q
+            j += 1
+            sig = sig | (1u64 << ((q >> 1) & 63).to_u64())
+            p.touched[(q >> 1).to_u64()] = true
+        }
+    }
+    p.touched[(l >> 1).to_u64()] = true
+    p.sig[i] = sig
+    p.size[i] = (n - 1).to_u32()
+    p.occ[l.to_u64()].retain { x => x != c }
+    if n == 2 {
+        let u = p.lits[at]
+        p.kill(c)
+        p.unit(u)
+    } else if !p.queued[i] {
+        p.queued[i] = true
+        p.queue.push(c)
+    }
+}
+
+fn Simplifier.propagate(mut p: Simplifier) {
+    while p.ok && p.units.len() > 0 {
+        let l = p.units[p.units.len() - 1]
+        p.units.truncate(p.units.len() - 1)
+        for c in std.mem.take(mut p.occ[l.to_u64()]) {
+            if !p.dead[c.to_u64()] {
+                p.kill(c)
+            }
+        }
+        for c in std.mem.take(mut p.occ[(l ^ 1).to_u64()]) {
+            if !p.dead[c.to_u64()] {
+                p.strengthen(c, l ^ 1)
+            }
+        }
+    }
+}
+
+/// Drops dead clauses from the occurrence list of `l`, and returns the live count.
+fn Simplifier.live_occ(mut p: Simplifier, l: u32) -> u64 {
+    let list = std.mem.take(mut p.occ[l.to_u64()])
+    let j: u64 = 0
+    for k in 0..list.len() {
+        let c = list[k]
+        if !p.dead[c.to_u64()] {
+            list[j] = c
+            j += 1
+        }
+    }
+    list.truncate(j)
+    p.occ[l.to_u64()] = move list
+    j
+}
+
+fn Simplifier.relate(p: Simplifier, c: u64, d: u64) -> Relation {
+    let i = p.start[c]
+    let iend = i + p.size[c].to_u64()
+    let j = p.start[d]
+    let jend = j + p.size[d].to_u64()
+    let res = Relation.Subsumes
+    while i < iend {
+        let a = p.lits[i]
+        while j < jend && (p.lits[j] >> 1) < (a >> 1) {
+            j += 1
+        }
+        if j == jend || (p.lits[j] >> 1) != (a >> 1) {
+            return .Nothing
+        }
+        if p.lits[j] != a {
+            if res != Relation.Subsumes {
+                return .Nothing
+            }
+            res = .Strengthens { lit: a ^ 1 }
+        }
+        i += 1
+        j += 1
+    }
+    res
+}
+
+/// Uses each queued clause to remove or to shorten other clauses.
+fn Simplifier.subsume(mut p: Simplifier) {
+    let head: u64 = 0
+    while p.ok && head < p.queue.len() {
+        let c = p.queue[head]
+        head += 1
+        let i = c.to_u64()
+        p.queued[i] = false
+        if p.dead[i] || p.steps > p.limit {
+            continue
+        }
+        let best: u32 = 0
+        let count = std.u64.MAX
+        for k in p.start[i]..p.start[i] + p.size[i].to_u64() {
+            let l = p.lits[k]
+            let n = p.occ[l.to_u64()].len() + p.occ[(l ^ 1).to_u64()].len()
+            if n < count {
+                count = n
+                best = l
+            }
+        }
+        if count > MAX_OCC * 2 {
+            continue
+        }
+        for side in 0..2u32 {
+            let list = p.occ[(best ^ side).to_u64()].clone()
+            p.steps += 1 + list.len() / 4
+            for d in list {
+                let di = d.to_u64()
+                if d == c || p.dead[di] || p.dead[i] || p.size[di] < p.size[i] || (p.sig[i] & (p.sig[di] ^ std.u64.MAX)) != 0 {
+                    continue
+                }
+                p.steps += 1
+                match p.relate(i, di) {
+                    .Nothing => {}
+                    .Subsumes => p.kill(d)
+                    .Strengthens { lit } => p.strengthen(d, lit)
+                }
+            }
+        }
+        p.propagate()
+    }
+    p.queue.clear()
+}
+
+/// Writes the resolvent of `c` and `d` on variable `v` to `out`. Returns false for a tautology.
+fn Simplifier.resolve(p: Simplifier, c: u32, d: u32, v: u32, mut out: Vec<u32>) -> bool {
+    out.clear()
+    let i = p.start[c.to_u64()]
+    let iend = i + p.size[c.to_u64()].to_u64()
+    let j = p.start[d.to_u64()]
+    let jend = j + p.size[d.to_u64()].to_u64()
+    while i < iend || j < jend {
+        let a = if i < iend { p.lits[i] } else { NONE }
+        let b = if j < jend { p.lits[j] } else { NONE }
+        if (a >> 1) == (b >> 1) {
+            i += 1
+            j += 1
+            if a == b {
+                out.push(a)
+            } else if (a >> 1) != v {
+                return false
+            }
+        } else if a < b {
+            out.push(a)
+            i += 1
+        } else {
+            out.push(b)
+            j += 1
+        }
+    }
+    true
+}
+
+fn Simplifier.save(mut p: Simplifier, c: u32, pivot: u32) {
+    let i = c.to_u64()
+    p.stack.push(pivot)
+    for k in p.start[i]..p.start[i] + p.size[i].to_u64() {
+        if p.lits[k] != pivot {
+            p.stack.push(p.lits[k])
+        }
+    }
+    p.stack.push(p.size[i])
+}
+
+/// Eliminates `v` by resolution if that adds at most `growth` clauses.
+fn Simplifier.try_eliminate(mut p: Simplifier, v: u32, growth: u64) -> bool {
+    let np = p.live_occ(v * 2)
+    let nn = p.live_occ(v * 2 + 1)
+    if np > MAX_OCC || nn > MAX_OCC || (np > 10 && nn > 10 && np * nn > (np + nn + growth) * 8) {
+        return false
+    }
+    let pos = p.occ[(v * 2).to_u64()].clone()
+    let neg = p.occ[(v * 2 + 1).to_u64()].clone()
+    let out: Vec<u32> = []
+    let made: Vec<u32> = []
+    let ends: Vec<u64> = []
+    for c in pos {
+        for d in neg {
+            p.steps += 1 + (p.size[c.to_u64()] + p.size[d.to_u64()]).to_u64() / 2
+            if p.resolve(c, d, v, mut out) {
+                if ends.len() == np + nn + growth || out.len() > MAX_RESOLVENT {
+                    return false
+                }
+                for l in out {
+                    made.push(l)
+                }
+                ends.push(made.len())
+            }
+        }
+    }
+    let small = if np <= nn { v * 2 } else { v * 2 + 1 }
+    for c in p.occ[small.to_u64()].clone() {
+        p.save(c, small)
+    }
+    p.stack.push(small ^ 1)
+    p.stack.push(1)
+    for c in pos {
+        p.kill(c)
+    }
+    for d in neg {
+        p.kill(d)
+    }
+    p.occ[(v * 2).to_u64()] = []
+    p.occ[(v * 2 + 1).to_u64()] = []
+    p.eliminated[v.to_u64()] = true
+    let at: u64 = 0
+    for end in ends {
+        out.clear()
+        for k in at..end {
+            out.push(made[k])
+        }
+        p.add(out)
+        at = end
+    }
+    p.propagate()
+    true
+}
+
+fn Simplifier.eliminate(mut p: Simplifier, growth: u64) -> u64 {
+    let order: Vec<u64> = []
+    for v in 0..p.nvars {
+        if p.touched[v] && !p.eliminated[v] && p.vals[v * 2] == 0 {
+            let a = p.live_occ((v * 2).to_u32())
+            let b = p.live_occ((v * 2 + 1).to_u32())
+            order.push((std.num.min(a * b, 4294967295u64) << 32) | v)
+        }
+        p.touched[v] = false
+    }
+    order.sort_unstable()
+    let count: u64 = 0
+    for x in order {
+        let v = x & 4294967295
+        if !p.ok || p.steps > p.limit {
+            break
+        }
+        if p.vals[v * 2] == 0 && p.try_eliminate(v.to_u32(), growth) {
+            count += 1
+        }
+    }
+    count
+}
+
+/// For each literal, a representative of its strongly connected component in the graph of
+/// binary implications. Literals in one component are equivalent. Uses Tarjan's algorithm
+/// with an explicit stack. Clears `ok` if a literal is equivalent to its own negation.
+fn Simplifier.representatives(mut p: Simplifier) -> Vec<u32> {
+    let n = p.nvars * 2
+    let rep: Vec<u32> = Vec.filled(n, NONE)
+    let index: Vec<u32> = Vec.filled(n, 0u32)
+    let low: Vec<u32> = Vec.filled(n, 0u32)
+    let edge: Vec<u32> = Vec.filled(n, 0u32)
+    let component: Vec<u32> = []
+    let work: Vec<u32> = []
+    let next: u32 = 0
+    for root in 0..n {
+        if index[root] != 0 {
+            continue
+        }
+        work.push(root.to_u32())
+        while work.len() > 0 {
+            let l = work[work.len() - 1]
+            let li = l.to_u64()
+            if index[li] == 0 {
+                next += 1
+                index[li] = next
+                low[li] = next
+                component.push(l)
+            }
+            // The clause (not l, x) is the edge from l to x.
+            let deeper = false
+            let k = edge[li].to_u64()
+            let count = p.occ[(l ^ 1).to_u64()].len()
+            while k < count {
+                let c = p.occ[(l ^ 1).to_u64()][k].to_u64()
+                if !p.dead[c] && p.size[c] == 2 {
+                    let at = p.start[c]
+                    let x = p.lits[at] ^ p.lits[at + 1] ^ l ^ 1
+                    let xi = x.to_u64()
+                    if index[xi] == 0 {
+                        work.push(x)
+                        deeper = true
+                        break
+                    }
+                    if rep[xi] == NONE {
+                        low[li] = std.num.min(low[li], low[xi])
+                    }
+                }
+                k += 1
+            }
+            // An edge to a new literal stays current, and is read again after the visit.
+            edge[li] = k.to_u32()
+            if deeper {
+                continue
+            }
+            work.truncate(work.len() - 1)
+            if low[li] == index[li] {
+                let least = l
+                let from = component.len()
+                while true {
+                    from -= 1
+                    least = std.num.min(least, component[from])
+                    if component[from] == l {
+                        break
+                    }
+                }
+                for j in from..component.len() {
+                    rep[component[j].to_u64()] = least
+                }
+                component.truncate(from)
+            }
+        }
+    }
+    for v in 0..p.nvars {
+        if rep[v * 2] == rep[v * 2 + 1] {
+            p.ok = false
+        }
+    }
+    rep
+}
+
+/// Replaces each literal by the representative of its equivalence class.
+fn Simplifier.substitute(mut p: Simplifier) -> u64 {
+    let rep = p.representatives()
+    let count: u64 = 0
+    if !p.ok {
+        return 0
+    }
+    let buf: Vec<u32> = []
+    for v in 0..p.nvars {
+        let x = (v * 2).to_u32()
+        // The components of a literal and its negation mirror each other, but the two least
+        // members can differ in variable. The class of the positive literal decides.
+        let r = if (rep[v * 2] >> 1) <= (rep[v * 2 + 1] >> 1) { rep[v * 2] } else { rep[v * 2 + 1] ^ 1 }
+        if r == x || p.eliminated[v] || p.vals[v * 2] != 0 {
+            continue
+        }
+        count += 1
+        p.eliminated[v] = true
+        for e in [x, r ^ 1, 2u32, x ^ 1, r, 2u32] {
+            p.stack.push(e)
+        }
+        for side in 0..2u32 {
+            for c in std.mem.take(mut p.occ[(x ^ side).to_u64()]) {
+                let i = c.to_u64()
+                if p.dead[i] {
+                    continue
+                }
+                buf.clear()
+                for k in p.start[i]..p.start[i] + p.size[i].to_u64() {
+                    let l = p.lits[k]
+                    buf.push(if l == (x ^ side) { r ^ side } else { l })
+                }
+                p.kill(c)
+                buf.sort()
+                p.add(buf)
+            }
+        }
+    }
+    p.propagate()
+    count
+}
+
+/// Simplifies `f`. Use `reduced` for the smaller formula, and `restore` to extend its model.
+pub fn simplify(f: Cnf) -> Simplifier {
+    let p = Simplifier.from_cnf(f)
+    p.propagate()
+    let budget = std.num.clamp(f.lits.len() * 10, 500000u64, 50000000u64)
+    for growth in [0u64, 0, 8, 16] {
+        p.limit = p.steps + budget
+        p.substitute()
+        if p.ok {
+            p.probe(budget / 4)
+        }
+        if p.ok {
+            p.substitute()
+        }
+        p.subsume()
+        if !p.ok {
+            break
+        }
+        p.limit = p.steps + budget
+        if growth == 8 {
+            for v in 0..p.nvars {
+                p.touched[v] = true
+            }
+        }
+        p.eliminate(growth)
+    }
+    p.limit = p.steps + budget
+    p.subsume()
+    p
+}
+
+/// The simplified formula, over consecutive variables.
+fn Simplifier.reduced(mut p: Simplifier) -> Cnf {
+    let index: Vec<u32> = Vec.filled(p.nvars, NONE)
+    let f = Cnf.new(0)
+    if !p.ok {
+        f.end_clause()
+        return f
+    }
+    for c in 0..p.start.len() {
+        if !p.dead[c] {
+            for k in p.start[c]..p.start[c] + p.size[c].to_u64() {
+                index[(p.lits[k] >> 1).to_u64()] = 0
+            }
+        }
+    }
+    for v in 0..p.nvars {
+        if index[v] == 0 {
+            index[v] = p.names.len().to_u32()
+            p.names.push(v.to_u32())
+        }
+    }
+    f.nvars = p.names.len()
+    for c in 0..p.start.len() {
+        if !p.dead[c] {
+            for k in p.start[c]..p.start[c] + p.size[c].to_u64() {
+                let l = p.lits[k]
+                f.lits.push(index[(l >> 1).to_u64()] * 2 + (l & 1))
+            }
+            f.end_clause()
+        }
+    }
+    f
+}
+
+/// Extends a model of the reduced formula to a model of the original formula.
+fn Simplifier.restore(p: Simplifier, reduced: Vec<bool>) -> Vec<bool> {
+    let model: Vec<bool> = [p.vals[v * 2] > 0 for v in 0..p.nvars]
+    for k in 0..reduced.len() {
+        model[p.names[k].to_u64()] = reduced[k]
+    }
+    let end = p.stack.len()
+    while end > 0 {
+        let n = p.stack[end - 1].to_u64()
+        let at = end - 1 - n
+        let sat = false
+        for k in at..end - 1 {
+            let l = p.stack[k]
+            if model[(l >> 1).to_u64()] == ((l & 1) == 0) {
+                sat = true
+                break
+            }
+        }
+        if !sat {
+            let l = p.stack[at]
+            model[(l >> 1).to_u64()] = (l & 1) == 0
+        }
+        end = at
+    }
+    model
+}

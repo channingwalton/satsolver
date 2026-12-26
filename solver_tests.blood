@@ -1,0 +1,133 @@
+namespace satsolver
+
+@derive(Copy)
+struct Rng { x: u64 }
+
+@overflow(wrap)
+fn Rng.below(mut r: Rng, n: u64) -> u64 {
+    r.x = r.x ^ (r.x << 13)
+    r.x = r.x ^ (r.x >> 7)
+    r.x = r.x ^ (r.x << 17)
+    (r.x >> 11) % n
+}
+
+/// A random formula whose clauses have `kmin` to `kmax` literals.
+fn random_cnf(mut r: Rng, nvars: u64, nclauses: u64, kmin: u64, kmax: u64) -> Cnf {
+    let f = Cnf.new(nvars)
+    for _i in 0..nclauses {
+        let k = kmin + r.below(kmax - kmin + 1)
+        for _j in 0..k {
+            f.lits.push(r.below(nvars * 2).to_u32())
+        }
+        f.end_clause()
+    }
+    f
+}
+
+fn brute_force(f: Cnf) -> bool {
+    for bits in 0..(1u64 << f.nvars) {
+        let model: Vec<bool> = [((bits >> v) & 1) == 1 for v in 0..f.nvars]
+        if f.satisfied_by(model) {
+            return true
+        }
+    }
+    false
+}
+
+fn pigeonhole(holes: u64) -> Cnf {
+    let f = Cnf.new((holes + 1) * holes)
+    for p in 0..holes + 1 {
+        for h in 0..holes {
+            f.lits.push(((p * holes + h) * 2).to_u32())
+        }
+        f.end_clause()
+    }
+    for h in 0..holes {
+        for p in 0..holes + 1 {
+            for q in 0..p {
+                f.add([((p * holes + h) * 2 + 1).to_u32(), ((q * holes + h) * 2 + 1).to_u32()])
+            }
+        }
+    }
+    f
+}
+
+test "solver agrees with brute force on small random formulas" {
+    let r = Rng { x: 88172645463325252 }
+    let sat: u64 = 0
+    for round in 0..1500u64 {
+        let n = 3 + r.below(8)
+        let m = n + r.below(n * 5)
+        let f = random_cnf(mut r, n, m, 1 + round % 3, 3 + round % 2)
+        let a = solve(f, std.u64.MAX)
+        let expected = brute_force(f)
+        assert (a.status == Status.Sat) == expected
+        assert (a.status == Status.Unsat) == !expected
+        if a.status == Status.Sat {
+            assert f.satisfied_by(a.model)
+            sat += 1
+        }
+    }
+    assert sat > 200 && sat < 1300
+}
+
+test "chains of equivalent literals give correct answers" {
+    let r = Rng { x: 777 }
+    for _round in 0..600u64 {
+        let n = 4 + r.below(7)
+        let f = random_cnf(mut r, n, n + r.below(n * 2), 2, 3)
+        for _k in 0..r.below(n) {
+            let a = r.below(n * 2).to_u32()
+            let b = r.below(n * 2).to_u32()
+            f.add([a, b ^ 1])
+            f.add([a ^ 1, b])
+        }
+        let a = solve(f, std.u64.MAX)
+        assert (a.status == Status.Sat) == brute_force(f)
+        assert a.status != Status.Sat || f.satisfied_by(a.model)
+    }
+}
+
+test "medium random formulas near the threshold give correct models" {
+    let r = Rng { x: 424242 }
+    for _i in 0..12u64 {
+        let f = random_cnf(mut r, 120, 510, 3, 3)
+        let a = solve(f, std.u64.MAX)
+        assert a.status != Status.Unknown
+        if a.status == Status.Sat {
+            assert f.satisfied_by(a.model)
+        }
+    }
+}
+
+test "pigeonhole formulas are unsatisfiable" {
+    assert solve(pigeonhole(6), std.u64.MAX).status == Status.Unsat
+}
+
+test "a conflict limit gives an unknown status" {
+    assert solve(pigeonhole(9), 50).status == Status.Unknown
+}
+
+test "edge cases" {
+    assert solve(Cnf.new(0), std.u64.MAX).status == Status.Sat
+    let empty = Cnf.new(1)
+    empty.end_clause()
+    assert solve(empty, std.u64.MAX).status == Status.Unsat
+    let units = Cnf.new(1)
+    units.add([0u32])
+    units.add([1u32])
+    assert solve(units, std.u64.MAX).status == Status.Unsat
+}
+
+test "parser accepts comments, clauses over several lines and SATLIB endings" {
+    let f = parse_dimacs(std.bytes.of_str("c hi\np cnf 3 2\n1 -2\n 0 3 0\n%\n0\n"))?
+    assert f.nvars == 3
+    assert f.len() == 2
+    assert f.clause(0)[1] == 3
+    assert f.clause(1)[0] == 4
+}
+
+test "parser rejects bad text" {
+    assert (try parse_dimacs(std.bytes.of_str("p cnf 1 1\n1x 0\n"))).is_err()
+    assert (try parse_dimacs(std.bytes.of_str("p cnf 1 1\n1\n"))).is_err()
+}

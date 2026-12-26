@@ -1,0 +1,80 @@
+namespace satsolver
+
+pub struct Answer {
+    pub status: Status
+    pub model: Vec<bool>
+    pub stats: Stats
+    pub simplify_ns: u64
+}
+
+/// Solves `f`, with at most `max_conflicts` conflicts.
+pub fn solve(f: Cnf, max_conflicts: u64) -> Answer {
+    let t0 = std.perf.now_ns()
+    let p = simplify(f)
+    let g = p.reduced()
+    let simplify_ns = std.perf.now_ns() - t0
+    let s = Solver.new(g.nvars)
+    for i in 0..g.len() {
+        s.add_clause(g.clause(i))
+    }
+    let status = s.solve(max_conflicts)
+    let model: Vec<bool> = if status == Status.Sat { p.restore(s.model()) } else { [] }
+    Answer { status, model, stats: s.stats.clone(), simplify_ns }
+}
+
+fn render_model(model: Vec<bool>) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("v")
+    for v in 0..model.len() {
+        out.push_str(if v % 16 == 15 { "\nv " } else { " " })
+        if !model[v] {
+            out.push_str("-")
+        }
+        out.push_u64(v + 1)
+    }
+    out.push_str(" 0\n")
+    move out
+}
+
+/// Usage: satsolver FILE.cnf [--quiet]
+/// Exit status: 10 satisfiable, 20 unsatisfiable, 0 unknown, 2 usage error, 3 wrong model.
+pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() == 0 {
+            std.sys.Stdio.eprintln("usage: satsolver FILE.cnf [--quiet]")
+            return 2
+        }
+        let quiet = args.len() > 1 && args[1] == "--quiet"
+        let t0 = std.perf.now_ns()
+        let f = parse_dimacs(std.sys.Fs.read(args[0])?)?
+        let t1 = std.perf.now_ns()
+        let a = solve(f, std.u64.MAX)
+        let t2 = std.perf.now_ns()
+        let st = a.stats
+        std.sys.Stdio.write_out("c parse_ms ${(t1 - t0) / 1000000}\nc solve_us ${(t2 - t1) / 1000}\nc simplify_us ${a.simplify_ns / 1000}\n")?
+        std.sys.Stdio.write_out("c conflicts ${st.conflicts} decisions ${st.decisions} propagations ${st.propagations}\n")?
+        std.sys.Stdio.write_out("c restarts ${st.restarts} reductions ${st.reductions} vivified ${st.vivified}/${st.vivify_tried} subsumed ${st.subsumed} strengthened ${st.strengthened} walks ${st.walks} min ${st.walk_min}\n")?
+        match a.status {
+            .Sat => {
+                if !f.satisfied_by(a.model) {
+                    std.sys.Stdio.eprintln("internal error: the model does not satisfy the formula")
+                    return 3
+                }
+                std.sys.Stdio.write_out("s SATISFIABLE\n")?
+                if !quiet {
+                    std.sys.Stdio.write_out(render_model(a.model).view_of())?
+                }
+                10
+            }
+            .Unsat => {
+                std.sys.Stdio.write_out("s UNSATISFIABLE\n")?
+                20
+            }
+            .Unknown => {
+                std.sys.Stdio.write_out("s UNKNOWN\n")?
+                0
+            }
+        }
+    }
+}

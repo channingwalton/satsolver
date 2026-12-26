@@ -1,0 +1,214 @@
+// The scores follow ProbSAT (Balint and Schoening), with the interpolated bases of CaDiCaL.
+namespace satsolver
+
+/// Local search over the input clauses. It improves the saved phases of the solver.
+struct Walker {
+    lits: Vec<u32>
+    starts: Vec<u32>
+    // Occurrences of literal `l` are `occ[occ_start[l]..occ_start[l + 1]]`.
+    occ: Vec<u32>
+    occ_start: Vec<u32>
+    vals: Vec<bool>
+    // For each clause: the count of true literals, and the XOR of those literals.
+    ntrue: Vec<u32>
+    xtrue: Vec<u32>
+    // For each variable: the count of clauses that only its current value satisfies.
+    breaks: Vec<u32>
+    unsat: Vec<u32>
+    unsat_pos: Vec<u32>
+    rng: u64
+    steps: u64
+}
+
+@overflow(wrap)
+@inline
+fn Walker.random(mut w: Walker) -> u64 {
+    w.rng = w.rng ^ (w.rng << 13)
+    w.rng = w.rng ^ (w.rng >> 7)
+    w.rng = w.rng ^ (w.rng << 17)
+    w.rng * 2685821657736338717
+}
+
+fn Walker.make_unsat(mut w: Walker, c: u32) {
+    w.unsat_pos[c.to_u64()] = w.unsat.len().to_u32()
+    w.unsat.push(c)
+}
+
+fn Walker.make_sat(mut w: Walker, c: u32) {
+    let at = w.unsat_pos[c.to_u64()].to_u64()
+    let last = w.unsat[w.unsat.len() - 1]
+    w.unsat[at] = last
+    w.unsat_pos[last.to_u64()] = at.to_u32()
+    w.unsat.truncate(w.unsat.len() - 1)
+}
+
+fn Walker.flip(mut w: Walker, v: u32) {
+    let vi = v.to_u64()
+    let was = if w.vals[vi] { v * 2 } else { v * 2 + 1 }
+    let now = was ^ 1
+    w.vals[vi] = !w.vals[vi]
+    let from = w.occ_start[was.to_u64()].to_u64()
+    let to = w.occ_start[was.to_u64() + 1].to_u64()
+    w.steps += 2 + (to - from) / 4
+    for k in from..to {
+        let c = w.occ[k]
+        let ci = c.to_u64()
+        let n = w.ntrue[ci] - 1
+        w.ntrue[ci] = n
+        w.xtrue[ci] = w.xtrue[ci] ^ was
+        if n == 0 {
+            w.breaks[vi] -= 1
+            w.make_unsat(c)
+        } else if n == 1 {
+            w.breaks[(w.xtrue[ci] >> 1).to_u64()] += 1
+        }
+    }
+    let from = w.occ_start[now.to_u64()].to_u64()
+    let to = w.occ_start[now.to_u64() + 1].to_u64()
+    w.steps += (to - from) / 4
+    for k in from..to {
+        let c = w.occ[k]
+        let ci = c.to_u64()
+        let n = w.ntrue[ci]
+        if n == 0 {
+            w.make_sat(c)
+            w.breaks[vi] += 1
+        } else if n == 1 {
+            w.breaks[(w.xtrue[ci] >> 1).to_u64()] -= 1
+        }
+        w.ntrue[ci] = n + 1
+        w.xtrue[ci] = w.xtrue[ci] ^ now
+    }
+}
+
+/// The base of the ProbSAT break score, interpolated over the mean clause length.
+fn score_base(mean: f64) -> f64 {
+    let xs = [0.0f64, 3.0, 4.0, 5.0, 6.0, 7.0]
+    let ys = [2.0f64, 2.5, 2.85, 3.7, 5.1, 5.4]
+    for i in 0..5u64 {
+        if mean <= xs[i + 1] {
+            return ys[i] + (ys[i + 1] - ys[i]) * (mean - xs[i]) / (xs[i + 1] - xs[i])
+        }
+    }
+    5.4
+}
+
+fn Walker.from_solver(s: Solver) -> Walker {
+    let w = Walker {
+        lits: []
+        starts: [0u32]
+        occ: []
+        occ_start: Vec.filled(s.nvars * 2 + 1, 0u32)
+        vals: [if s.vals[v * 2] != 0 { s.vals[v * 2] > 0 } else { s.saved[v] > 0 } for v in 0..s.nvars]
+        ntrue: []
+        xtrue: []
+        breaks: Vec.filled(s.nvars, 0u32)
+        unsat: []
+        unsat_pos: []
+        rng: 88172645463325252 + s.rephases * 7919
+        steps: 0
+    }
+    for c in s.clauses {
+        let i = c.to_u64()
+        if s.satisfied_at_root(c) || (s.arena[i + 1] & DELETED) != 0 {
+            continue
+        }
+        for k in i + HEADER..i + HEADER + s.arena[i].to_u64() {
+            let l = s.arena[k]
+            if s.vals[l.to_u64()] == 0 {
+                w.lits.push(l)
+                w.occ_start[l.to_u64()] += 1
+            }
+        }
+        w.starts.push(w.lits.len().to_u32())
+    }
+    let sum: u32 = 0
+    for l in 0..s.nvars * 2 + 1 {
+        sum += w.occ_start[l]
+        w.occ_start[l] = sum
+    }
+    w.occ = Vec.filled(w.lits.len(), 0u32)
+    let n = w.starts.len() - 1
+    w.unsat_pos = Vec.filled(n, 0u32)
+    for c in 0..n {
+        let count: u32 = 0
+        let xor: u32 = 0
+        for k in w.starts[c].to_u64()..w.starts[c + 1].to_u64() {
+            let l = w.lits[k]
+            w.occ_start[l.to_u64()] -= 1
+            w.occ[w.occ_start[l.to_u64()].to_u64()] = c.to_u32()
+            if w.vals[(l >> 1).to_u64()] == ((l & 1) == 0) {
+                count += 1
+                xor = xor ^ l
+            }
+        }
+        w.ntrue.push(count)
+        w.xtrue.push(xor)
+        if count == 0 {
+            w.make_unsat(c.to_u32())
+        } else if count == 1 {
+            w.breaks[(xor >> 1).to_u64()] += 1
+        }
+    }
+    w
+}
+
+/// Runs local search from the saved phases for about `budget` steps, at level zero.
+/// Stores the assignment with the fewest unsatisfied clauses in the saved phases.
+fn Solver.walk(mut s: Solver, budget: u64) {
+    if s.clauses.len() == 0 {
+        return
+    }
+    let w = Walker.from_solver(s)
+    let n = w.starts.len() - 1
+    if n == 0 {
+        return
+    }
+    let base = score_base(w.lits.len().to_f64() / n.to_f64())
+    let table: Vec<f64> = []
+    let x: f64 = 1.0
+    for _i in 0..64u64 {
+        table.push(x)
+        x = x / base
+    }
+    let fewest = w.unsat.len()
+    // The flips after the best assignment. The end of this function takes them back.
+    let since: Vec<u32> = []
+    let score: Vec<f64> = []
+    while w.unsat.len() > 0 && w.steps < budget {
+        let c = w.unsat[w.random() % w.unsat.len()].to_u64()
+        let from = w.starts[c].to_u64()
+        let to = w.starts[c + 1].to_u64()
+        w.steps += 1 + (to - from) / 4
+        score.clear()
+        let sum: f64 = 0.0
+        for k in from..to {
+            let b = w.breaks[(w.lits[k] >> 1).to_u64()].to_u64()
+            let p = table[std.num.min(b, 63u64)]
+            score.push(p)
+            sum = sum + p
+        }
+        let r = (w.random() >> 11).to_f64() / 9007199254740992.0 * sum
+        let pick: u64 = 0
+        r = r - score[0]
+        while r > 0.0 && pick + 1 < score.len() {
+            pick += 1
+            r = r - score[pick]
+        }
+        let v = w.lits[from + pick] >> 1
+        w.flip(v)
+        since.push(v)
+        if w.unsat.len() < fewest {
+            fewest = w.unsat.len()
+            since.clear()
+        }
+    }
+    for v in since {
+        w.vals[v.to_u64()] = !w.vals[v.to_u64()]
+    }
+    for v in 0..s.nvars {
+        s.saved[v] = if w.vals[v] { 1i8 } else { -1i8 }
+    }
+    s.stats.walks += 1
+    s.stats.walk_min = fewest
+}

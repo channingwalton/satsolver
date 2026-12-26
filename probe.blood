@@ -1,0 +1,119 @@
+namespace satsolver
+
+/// Assumes each variable both ways at level zero, within `budget` ticks.
+/// A conflict fixes the variable. A literal that both ways imply is fixed too. A literal that
+/// follows the variable both ways is equivalent to it: the result holds the two clauses for it.
+/// Fixed literals stay on the trail. Clears `ok` on a contradiction.
+fn Solver.probe(mut s: Solver, order: Vec<u32>, budget: u64) -> Vec<u32> {
+    let limit = s.ticks + budget
+    let equal: Vec<u32> = []
+    let positive: Vec<u32> = Vec.filled(s.nvars, 0u32)
+    let fixed: Vec<u32> = []
+    let round: u32 = 0
+    let now: u32 = 0
+    // Stop when a full pass after the last fixed literal finds nothing new.
+    let idle: u64 = 0
+    let at: u64 = 0
+    while idle < order.len() && s.ok && s.ticks < limit {
+        let v = order[at].to_u64()
+        at = if at + 1 == order.len() { 0u64 } else { at + 1 }
+        idle += 1
+        if s.vals[v * 2] != 0 {
+            continue
+        }
+        let x = (v * 2).to_u32()
+        let before = s.trail.len()
+        s.decide_lit(x)
+        if s.propagate() != NONE {
+            s.backtrack(0)
+            s.fix(x ^ 1)
+            idle = 0
+            continue
+        }
+        // `positive` holds the round and the sign of each literal that `x` implies.
+        round += 1
+        now = round * 2
+        for k in before + 1..s.trail.len() {
+            let l = s.trail[k]
+            positive[(l >> 1).to_u64()] = now + (l & 1)
+        }
+        s.backtrack(0)
+        s.decide_lit(x ^ 1)
+        if s.propagate() != NONE {
+            s.backtrack(0)
+            s.fix(x)
+            idle = 0
+            continue
+        }
+        fixed.clear()
+        for k in before + 1..s.trail.len() {
+            let l = s.trail[k]
+            let seen = positive[(l >> 1).to_u64()]
+            if seen == now + (l & 1) {
+                fixed.push(l)
+            } else if (seen >> 1) == round {
+                for e in [x ^ 1, l ^ 1, x, l] {
+                    equal.push(e)
+                }
+            }
+        }
+        s.backtrack(0)
+        for l in fixed {
+            s.fix(l)
+            idle = 0
+        }
+    }
+    equal
+}
+
+/// Fixes a literal at level zero, and propagates.
+fn Solver.fix(mut s: Solver, l: u32) {
+    if s.vals[l.to_u64()] < 0 {
+        s.ok = false
+    } else if s.vals[l.to_u64()] == 0 && s.ok {
+        s.assign(l, NONE)
+        s.ok = s.propagate() == NONE
+    }
+}
+
+/// Probes the current clauses, and adds the literals and equivalences that it finds.
+fn Simplifier.probe(mut p: Simplifier, budget: u64) {
+    let s = Solver.new(p.nvars)
+    let used: Vec<u64> = Vec.filled(p.nvars, 0u64)
+    let buf: Vec<u32> = []
+    for c in 0..p.start.len() {
+        if p.dead[c] {
+            continue
+        }
+        buf.clear()
+        for k in p.start[c]..p.start[c] + p.size[c].to_u64() {
+            buf.push(p.lits[k])
+            if p.size[c] == 2 {
+                used[(p.lits[k] >> 1).to_u64()] += 1
+            }
+        }
+        let _ = s.alloc(buf, false, 0)
+    }
+    // Variables in many binary clauses come first: they propagate the most.
+    let keyed: Vec<u64> = [((4294967295u64 - used[v]) << 32) | v for v in 0..p.nvars if used[v] > 0]
+    keyed.sort_unstable()
+    let order: Vec<u32> = [(x & 4294967295).to_u32() for x in keyed]
+    let equal = s.probe(order, budget)
+    if !s.ok {
+        p.ok = false
+        return
+    }
+    for l in s.trail {
+        p.unit(l)
+    }
+    let i: u64 = 0
+    while i < equal.len() {
+        buf.clear()
+        buf.push(equal[i])
+        buf.push(equal[i + 1])
+        buf.sort()
+        p.add(buf)
+        i += 2
+    }
+    p.propagate()
+}
