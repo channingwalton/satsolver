@@ -103,6 +103,38 @@ python bench/compare.py --time-limit 60 formulas/*.cnf
 Add `--workers 0` to let CP-SAT choose its number of workers. `bench/generate.py OUT_DIR` writes
 additional formulas, such as factoring, graph colouring and pigeonhole problems.
 
+### Staff rosters
+
+Staff rostering is the first planned use. This solver cannot read rosters yet, so these are the
+CP-SAT results that it must match. `bench/roster.py` writes invented rosters with a fixed seed: 50 people,
+8 shift types, exact cover levels, and 5 preferences a week for each person. The rules come from the
+[Working Time Regulations 1998](https://www.legislation.gov.uk/uksi/1998/1833/contents). The file
+gives the rules, the format and the simplifications.
+
+The objective is the highest personal count of broken preferences, then the total. Each cell gives
+the results for seeds 1, 2 and 3 as `highest/total`. "Optimal" means that CP-SAT proved the result,
+in the time shown.
+
+| Weeks | Workers | 10 s limit | 60 s limit | 300 s limit |
+|---|---|---|---|---|
+| 1 | 1 | 1/30, 1/29, 1/9, all optimal in 0.3 to 0.6 s | same | same |
+| 1 | all | same, all optimal in 0.1 s | same | same |
+| 4 | 1 | 2/78, 2/82, 2/91, all optimal in 3.8 to 5.3 s | same | same |
+| 4 | all | same, all optimal in 0.8 to 1.3 s | same | same |
+| 26 | 1 | none, none, none | none, none, none | none, none, none |
+| 26 | all | none, none, 82/3708 | 25/843, 28/1013, 16/675 | 11/534 (optimal in 232 s), 10/479, 11/514 |
+
+"None" means that CP-SAT found no roster. After 300 s with all cores, the results for seeds 2 and 3 were
+at most 2 and 1 broken preferences above the proven bound. Runs with all cores vary: seed 3
+was proved optimal at 11/513 in an earlier run. `bench/roster_cpsat.json` has every run, with the bounds
+and the time of each improvement.
+
+```sh
+python -m unittest discover bench
+for seed in 1 2 3; do python bench/roster.py rosters --seed $seed; done
+python bench/roster_cpsat.py rosters/*.txt --json results.json
+```
+
 ## Limits
 
 - It accepts CNF formulas only. It has no integer variables, objectives or global constraints,
