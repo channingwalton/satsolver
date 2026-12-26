@@ -64,6 +64,7 @@ flowchart LR
 | `walk.blood` | Local search that improves the initial values for the search |
 | `linear.blood` | Native counting constraints for the search |
 | `roster.blood` | Roster files, and their rules as constraints |
+| `improve.blood` | Large neighbourhood search that improves a roster |
 | `main.blood` | `solve` function and command line |
 
 ## Benchmarks
@@ -107,8 +108,8 @@ additional formulas, such as factoring, graph colouring and pigeonhole problems.
 
 ### Staff rosters
 
-Staff rostering is the first planned use. This solver can find a roster within given limits, but it
-cannot minimise yet. These are the CP-SAT results that it must match. `bench/roster.py` writes invented rosters with a fixed seed: 50 people,
+Staff rostering is the first planned use. These are the CP-SAT results on them. The results of this
+solver follow [below](#minimisation). `bench/roster.py` writes invented rosters with a fixed seed: 50 people,
 8 shift types, exact cover levels, and 5 preferences a week for each person. The rules come from the
 [Working Time Regulations 1998](https://www.legislation.gov.uk/uksi/1998/1833/contents). The file
 gives the rules, the format and the simplifications.
@@ -158,12 +159,38 @@ seconds for seeds 1, 2 and 3. "-" means no answer within 60 s, or 300 s for 26 w
 
 This solver is faster at finding valid rosters, and much slower when the total is limited.
 
+#### Minimisation
+
+`satsolver roster FILE --minimise SECONDS [--seed N]` finds a roster, then improves it with large
+neighbourhood search on one thread. It frees a small block of people and days, keeps the rest, and
+asks the search for a better block. It does not prove that a result is optimal.
+
+This table has 26-week rosters, with results as `highest/total`. The solver was tuned on rosters 1
+to 3 only. "Proven" means that CP-SAT proved this result optimal, or that it equals CP-SAT's bound.
+
+| Roster | This solver, 1 thread, 60 s, 3 runs | Reached after | CP-SAT, all cores, 300 s |
+|---|---|---|---|
+| 1 | 11/534 in each run (proven) | 14 to 31 s | 11/534 |
+| 2 | 10/477 in 2 runs (proven), 10/478 | 9 to 30 s | 10/479 |
+| 3 | 11/513 in each run (proven) | 10 to 25 s | 11/514 |
+| 4 | 11/534, 11/535 in 2 runs | 9 to 10 s | 11/535 |
+| 5 | 11/519 in 2 runs, 11/520 | 22 to 42 s | 12/550 |
+| 6 | 10/479 in each run (proven) | 7 to 17 s | 10/479 |
+| 4, with 5 shift types | 7/348 in each run (proven) | 7 to 16 s | 7/348 |
+| 4, with 10 shift types | 13/647 in each run | 13 to 25 s | 14/648 |
+
+On 1 and 4 weeks, each of 18 runs reached the proven optimum, in 0.2 to 0.7 s and 0.9 to 8.6 s.
+For these sizes, CP-SAT also gives the proof, in at most 1.3 s with all cores.
+
+These rosters are simpler than real ones: people have no skills, contracts or leave, and the average of 36
+hours a week leaves room below the limit of 48. `bench/roster_minimise.py` repeats the runs.
+
 ## Limits
 
-- It accepts CNF formulas and staff rosters only. It has no integer variables, objectives or global constraints,
-  so it does not replace CP-SAT for scheduling or optimisation. The roster command has counting
-  constraints, but no objective.
-- It has no time limit option, and it uses one thread.
+- It accepts CNF formulas and staff rosters only. It has no general integer variables,
+  objectives or global constraints, so it does not replace CP-SAT for other scheduling problems.
+- It uses one thread. Only `--minimise` has a time limit, and it starts after the first valid roster.
+- It does not prove that a roster is optimal.
 - It does not write a proof for an unsatisfiable result.
 
 ## Development
