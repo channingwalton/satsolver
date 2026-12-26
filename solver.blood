@@ -835,7 +835,8 @@ fn Solver.reuse_level(mut s: Solver) -> u64 {
 }
 
 fn Solver.maybe_restart(mut s: Solver) {
-    if s.stats.conflicts < s.next_restart || s.lim.len() == 0 {
+    // A complete assignment is a model. There is no next decision to compare with.
+    if s.stats.conflicts < s.next_restart || s.lim.len() == 0 || s.trail.len() == s.nvars {
         return
     }
     if s.stable {
