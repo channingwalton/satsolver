@@ -11,7 +11,8 @@ Day 0 is a Monday. Each person works at most one shift a day. The file has one i
   pref PERSON DAY want SHIFT    the person wants this shift on this day
   pref PERSON DAY avoid SHIFT   the person does not want this shift on this day
 
-SHIFT is the position of the shift in the file, from 0. Each broken preference costs 1.
+SHIFT is the position of the shift in the file, from 0. Each broken preference costs 1. A person can
+have one preference for each day.
 
 The rules come from the Working Time Regulations 1998 (SI 1998/1833):
 
@@ -143,7 +144,7 @@ def write(inst, path):
 
 
 def read(path):
-    inst = None
+    inst, seen = None, set()
     for line in Path(path).read_text().splitlines():
         kind, *v = line.split()
         if kind == "roster":
@@ -153,6 +154,9 @@ def read(path):
         elif kind == "cover":
             inst.cover[int(v[0]), int(v[1])] = int(v[2])
         elif kind == "pref":
+            if (v[0], v[1]) in seen:
+                raise ValueError(f"{path}: a second preference for this person and day: {line}")
+            seen.add((v[0], v[1]))
             inst.prefs.append(Pref(int(v[0]), int(v[1]), v[2], int(v[3]) if len(v) > 3 else None))
         else:
             raise ValueError(f"{path}: unknown line: {line}")
@@ -185,13 +189,20 @@ def check(inst, plan):
             nights = sum(s.is_night for s in here)
             if 2 * nights > len(here) and minutes > 8 * 60 * (span - span // 7):
                 errors.append(f"person {p}: night work above 8 hours on average from day {a}")
-        # A gap gives one weekly rest for each 24 hours after its first 11 hours.
+        # A gap gives one weekly rest for each 24 hours after its first 11 hours. Each rest must be
+        # inside one period and counts once, so the earliest period takes only what it needs.
         edges = [(-DAY, -DAY)] + times + [((inst.days + 1) * DAY,) * 2]
+        gaps = [(end, start, max(0, start - end - 11 * 60) // (24 * 60))
+                for (_, end), (start, _) in zip(edges, edges[1:])]
         for a in range(0, inst.days, 14):
             b = min(a + 14, inst.days)
-            rests = sum(max(0, min(start - end - 11 * 60, min(start, b * DAY) - max(end, a * DAY))) // (24 * 60)
-                        for (_, end), (start, _) in zip(edges, edges[1:]))
-            if rests < (b - a) // 7:
+            need, rests = (b - a) // 7, 0
+            for i, (end, start, left) in enumerate(gaps):
+                inside = max(0, min(start, b * DAY) - max(end, a * DAY)) // (24 * 60)
+                used = min(left, inside, need - rests)
+                gaps[i] = end, start, left - used
+                rests += used
+            if rests < need:
                 errors.append(f"person {p}: {rests} weekly rests in days {a} to {b - 1}")
     return errors
 

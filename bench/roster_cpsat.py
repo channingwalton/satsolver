@@ -11,6 +11,7 @@ Each roster is checked with roster.check, which does not use this model.
 
 import argparse
 import json
+import math
 import time
 from pathlib import Path
 
@@ -42,10 +43,11 @@ def build(inst, limits=None):
                 m.add_at_most_one([x[p][d][a]] + [x[p][d + 1][b] for b in bad])
 
     # A weekly rest is a free day after a shift that leaves room for the 11 hours of daily rest
-    # outside that day. The next shift starts at `first` or later. This is safe, and slightly
-    # stricter than the law.
+    # outside that day. The next shift starts at `first` or later. A shift that ends after midnight
+    # takes a part of the free day. This is safe, and slightly stricter than the law.
     first = min(s.start for s in inst.shifts)
-    late = [s for s in shifts if roster.DAY - inst.shifts[s].end + first < roster.DAILY_REST]
+    late = [s for s in shifts if inst.shifts[s].end > roster.DAY
+            or roster.DAY - inst.shifts[s].end + first < roster.DAILY_REST]
     for p in people:
         rest = [m.new_bool_var("") for _ in days]
         for d in days:
@@ -55,8 +57,8 @@ def build(inst, limits=None):
         for a, b, need in inst.rest_periods():
             m.add(sum(rest[a:b]) >= need)
 
-    # Average hours, in units of half an hour. This also gives the limit for night workers.
-    unit = 30
+    # Average hours, in the largest unit that divides the length of each shift. This also gives the limit for night workers.
+    unit = math.gcd(*(s.minutes for s in inst.shifts))
     periods = inst.reference_periods()
     for p in people:
         day_hours = [sum(inst.shifts[s].minutes // unit * x[p][d][s] for s in shifts) for d in days]

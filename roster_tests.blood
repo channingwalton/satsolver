@@ -148,3 +148,48 @@ test "a formula has one header first, and at least the declared clauses" {
     assert !cnf_parses("p cnf 3 1\n3 0\np cnf 1 1\n")
     assert !cnf_parses("3 0\np cnf 1 1\n")
 }
+
+test "a weekly rest counts in one fortnight only" {
+    // Shift 0 is early, 1 is late, 2 starts at 09:00 and 3 is short. Days 13 and 14 are free.
+    let base = "roster 1 28\nshift early 420 900\nshift late 840 1320\nshift day 540 1020\nshift short 480 780\n"
+    for (first, spare, good) in [(2u8, false, true), (0u8, false, false), (0u8, true, true)] {
+        let row: Vec<u8> = Vec.filled(28, 3u8)
+        row[0] = 4
+        row[12] = 1
+        row[13] = 4
+        row[14] = 4
+        row[15] = first
+        row[27] = 4
+        if spare {
+            row[2] = 4
+        }
+        let text = base
+        for d in 0..28u64 {
+            if row[d] < 4 {
+                text = "${text}cover ${d} ${row[d]} 1\n"
+            }
+        }
+        let .Some(r) = parsed(text) else {
+            assert false
+            return
+        }
+        assert r.accepts(row, Limits {}) == good
+    }
+}
+
+test "a weekly rest is inside the week" {
+    // The free Sunday starts at 04:00, or at midnight.
+    for (end, good) in [(1680u64, false), (1440u64, true)] {
+        let text = "roster 1 7\nshift evening 1200 ${end}\n"
+        for d in 0..6u64 {
+            text = "${text}cover ${d} 0 1\n"
+        }
+        let .Some(r) = parsed(text) else {
+            assert false
+            return
+        }
+        assert r.accepts([0u8, 0, 0, 0, 0, 0, 1], Limits {}) == good
+        let s = r.solver(Limits {})
+        assert (s.solve(std.u64.MAX) == Status.Sat) == good
+    }
+}

@@ -1,12 +1,13 @@
 """Tests for roster.py. Run: python -m unittest discover bench"""
 
+import importlib.util
 import tempfile
 import unittest
 from pathlib import Path
 
 import roster
 
-EARLY, DAY, LATE, LONG_DAY, NIGHT, LONG_NIGHT = range(6)
+EARLY, DAY, LATE, LONG_DAY, NIGHT, LONG_NIGHT, SHORT = range(7)
 
 
 def errors(weeks, *rows):
@@ -39,6 +40,15 @@ class Generator(unittest.TestCase):
             roster.write(inst, Path(d) / "r")
             self.assertEqual(roster.read(Path(d) / "r"), inst)
 
+    def test_one_preference_for_each_person_and_day(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "r"
+            path.write_text("roster 1 7\nshift a 420 900\npref 0 0 off\npref 0 1 off\n")
+            self.assertEqual(len(roster.read(path).prefs), 2)
+            path.write_text("roster 1 7\nshift a 420 900\npref 0 0 off\npref 0 0 want 0\n")
+            with self.assertRaises(ValueError):
+                roster.read(path)
+
 
 class Checker(unittest.TestCase):
     def test_cover(self):
@@ -58,6 +68,16 @@ class Checker(unittest.TestCase):
     def test_fortnight_rest(self):
         self.assertEqual(errors(2, [EARLY] * 12), [])
         self.assertIn("1 weekly rests", " ".join(errors(2, [EARLY] * 13)))
+
+    def test_a_rest_counts_in_one_fortnight_only(self):
+        # Days 13 and 14 are free, in different fortnights. Two rests need 24 + 24 + 11 = 59 hours.
+        def row(last, first):
+            return [None] + [SHORT] * 11 + [last, None, None, first] + [SHORT] * 11 + [None]
+        self.assertEqual(errors(4, row(LATE, DAY)), [])  # exactly 59 hours
+        self.assertIn("1 weekly rests in days 14 to 27", " ".join(errors(4, row(LATE, EARLY))))  # 57 hours
+        # The first fortnight does not take the rest when it has enough without it.
+        spare = [None, SHORT, None] + [SHORT] * 9 + [LATE, None, None, EARLY] + [SHORT] * 11 + [None]
+        self.assertEqual(errors(4, spare), [])
 
     def test_average_hours(self):
         self.assertEqual(errors(1, [LONG_NIGHT] * 4), [])  # exactly 48 hours
@@ -80,6 +100,24 @@ class Preferences(unittest.TestCase):
                                      ("want", None, 1), ("avoid", 1, 1), ("avoid", None, 0)):
             pref = roster.Pref(0, 0, kind, None if kind == "off" else 1)
             self.assertEqual(pref.broken(worked), broken, (kind, worked))
+
+
+@unittest.skipUnless(importlib.util.find_spec("ortools"), "needs ortools")
+class CpSat(unittest.TestCase):
+    def status(self, start, end, working_days):
+        import roster_cpsat
+
+        inst = roster.Instance(1, 7, [roster.Shift("a", start, end)], {(d, 0): 1 for d in range(working_days)},
+                               [roster.Pref(0, 0, "off")])
+        return roster_cpsat.run(inst, 10, 1, 1)["status"]
+
+    def test_hours_are_exact(self):
+        self.assertEqual(self.status(420, 900, 6), "OPTIMAL")  # 48 hours
+        self.assertEqual(self.status(420, 901, 6), "INFEASIBLE")
+
+    def test_weekly_rest_is_inside_the_week(self):
+        self.assertEqual(self.status(1200, 1440, 6), "OPTIMAL")
+        self.assertEqual(self.status(1200, 1680, 6), "INFEASIBLE")
 
 
 if __name__ == "__main__":

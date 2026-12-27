@@ -140,12 +140,12 @@ fn Roster.too_soon(r: Roster, a: u64, b: u64) -> bool {
 }
 
 /// Reports whether shift `a` ends so late that the 11 hours of daily rest can take a part of the
-/// next day. That day then does not count as weekly rest.
+/// next day, or that it ends after midnight. The next day then does not count as weekly rest.
 fn Roster.spoils_rest(r: Roster, a: u64) -> bool {
     if a == r.shifts.len() {
         return false
     }
-    DAY + r.first_start() < r.shifts[a].end + DAILY_REST
+    r.shifts[a].end > DAY || DAY + r.first_start() < r.shifts[a].end + DAILY_REST
 }
 
 fn Roster.minutes(r: Roster, shift: u64) -> u64 {
@@ -240,12 +240,17 @@ fn Roster.accepts_times(r: Roster, person: u64, plan: Vec<u8>) -> bool {
         if worked && start < end + DAILY_REST {
             return false
         }
-        // A gap gives one weekly rest for each 24 hours after its first 11 hours.
+        // A gap gives one weekly rest for each 24 hours after its first 11 hours. Each rest must be in
+        // one fortnight and counts once, so the earliest fortnight takes only what it needs.
+        let left = if start > end + DAILY_REST { (start - end - DAILY_REST) / DAY } else { 0u64 }
         for w in 0..fortnights {
             let from = std.num.max(end, (w * 14 + 1) * DAY)
             let to = std.num.min(start, (std.num.min(w * 14 + 14, r.days) + 1) * DAY)
-            if from < to && start > end + DAILY_REST {
-                rests[w] += std.num.min(to - from, start - end - DAILY_REST) / DAY
+            if from < to {
+                let need = std.num.min(14u64, r.days - w * 14) / 7 - rests[w]
+                let used = std.num.min(left, std.num.min((to - from) / DAY, need))
+                left -= used
+                rests[w] += used
             }
         }
         if d < r.days {
