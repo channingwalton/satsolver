@@ -52,10 +52,13 @@ priv fn is_space(c: u8) -> bool {
     c == 32 || (c >= 9 && c <= 13)
 }
 
-/// Parses DIMACS CNF text. Variables above the declared count increase the count.
+/// Parses DIMACS CNF text. Variables above the declared count increase the count. Fewer clauses than
+/// the declared count are an error, because the file is then probably cut off.
 pub fn parse_dimacs(text: [u8]) -> Cnf fails { std.Malformed } {
     let f = Cnf.new(0)
     let n = text.len()
+    let declared: u64 = 0
+    let header = false
     let i: u64 = 0
     while i < n {
         let c = text[i]
@@ -66,6 +69,11 @@ pub fn parse_dimacs(text: [u8]) -> Cnf fails { std.Malformed } {
                 i += 1
             }
         } else if c == 112 {
+            // The one header comes before the clauses.
+            if header || f.nvars > 0 || f.len() > 0 {
+                fail std.Malformed { at: i }
+            }
+            header = true
             let field: u64 = 0
             while i < n && text[i] != 10 {
                 while i < n && text[i] != 10 && is_space(text[i]) {
@@ -81,6 +89,8 @@ pub fn parse_dimacs(text: [u8]) -> Cnf fails { std.Malformed } {
                 }
                 if field == 2 {
                     f.nvars = value
+                } else if field == 3 {
+                    declared = value
                 }
                 field += 1
             }
@@ -110,7 +120,7 @@ pub fn parse_dimacs(text: [u8]) -> Cnf fails { std.Malformed } {
             }
         }
     }
-    if f.lits.len() != f.starts[f.starts.len() - 1] {
+    if f.lits.len() != f.starts[f.starts.len() - 1] || f.len() < declared {
         fail std.Malformed { at: n }
     }
     f

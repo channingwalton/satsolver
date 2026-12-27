@@ -5,6 +5,8 @@ const DAY: u64 = 1440
 const DAILY_REST: u64 = 660
 const WEEKLY_LIMIT: u64 = 2880
 const REFERENCE_DAYS: u64 = 119
+// A plan stores each shift, and the day off after the last shift, in one byte.
+const MOST_SHIFTS: u64 = 255
 
 /// Times are minutes after midnight. An `end` above `DAY` is on the next day.
 @derive(Copy)
@@ -49,7 +51,9 @@ priv fn number_below(fields: Vec<str>, i: u64, end: u64) -> u64 fails { std.Malf
 }
 
 /// Parses the text that `bench/roster.py` writes. Shifts must come before cover and preferences.
-/// A person can have one preference for each day.
+/// A person can have one preference for each day. A missing cover line means zero people.
+/// The rest rules compare the shifts of adjacent days only, so a shift must end 11 hours before the
+/// earliest start two days later.
 pub fn parse_roster(text: str) -> Roster fails { std.Malformed } {
     let r = Roster {}
     for line in text.lines() {
@@ -62,7 +66,11 @@ pub fn parse_roster(text: str) -> Roster fails { std.Malformed } {
             r.days = number(f, 2)?
         } else if f[0] == "shift" {
             let start = number_below(f, 2, DAY)?
-            r.shifts.push(Shift { start, end: number(f, 3)? })
+            let end = number_below(f, 3, 3 * DAY)?
+            if end <= start || r.shifts.len() == MOST_SHIFTS {
+                fail std.Malformed { at: 3 }
+            }
+            r.shifts.push(Shift { start, end })
         } else if f[0] == "cover" {
             let kinds = r.shifts.len()
             if r.cover.len() == 0 {
@@ -102,10 +110,28 @@ pub fn parse_roster(text: str) -> Roster fails { std.Malformed } {
     if r.wishes.len() == 0 {
         r.wishes = Vec.filled(r.people * r.days, Option<Wish>.None)
     }
+    if r.cover.len() == 0 {
+        r.cover = Vec.filled(r.days * r.shifts.len(), 0u64)
+    }
     if r.cover.len() != r.days * r.shifts.len() {
         fail std.Malformed { at: 0 }
     }
+    let first = r.first_start()
+    for k in r.shifts {
+        if k.end + DAILY_REST > 2 * DAY + first {
+            fail std.Malformed { at: 0 }
+        }
+    }
     r
+}
+
+/// The earliest start of all shifts.
+fn Roster.first_start(r: Roster) -> u64 {
+    let first = DAY
+    for k in r.shifts {
+        first = std.num.min(first, k.start)
+    }
+    first
 }
 
 /// Reports whether shift `b` starts too soon on the day after shift `a`. A day off never does.
@@ -119,11 +145,7 @@ fn Roster.spoils_rest(r: Roster, a: u64) -> bool {
     if a == r.shifts.len() {
         return false
     }
-    let first = DAY
-    for k in r.shifts {
-        first = std.num.min(first, k.start)
-    }
-    DAY + first < r.shifts[a].end + DAILY_REST
+    DAY + r.first_start() < r.shifts[a].end + DAILY_REST
 }
 
 fn Roster.minutes(r: Roster, shift: u64) -> u64 {
@@ -138,6 +160,111 @@ fn Roster.breaks(r: Roster, person: u64, day: u64, shift: u64) -> bool {
         .Some(.Want { shift: w }) => shift != w,
         .Some(.Avoid { shift: w }) => shift == w,
     }
+}
+
+/// The number of broken preferences of each person.
+fn Roster.broken_counts(r: Roster, plan: Vec<u8>) -> Vec<u64> {
+    let counts: Vec<u64> = []
+    for p in 0..r.people {
+        let n: u64 = 0
+        for d in 0..r.days {
+            if r.breaks(p, d, plan[p * r.days + d].to_u64()) {
+                n += 1
+            }
+        }
+        counts.push(n)
+    }
+    move counts
+}
+
+/// Reports whether `plan` obeys the rules and the limits. Like `check` in `bench/roster.py`, this
+/// works from clock times, and shares no rule code with the search.
+pub fn Roster.accepts(r: Roster, plan: Vec<u8>, limits: Limits) -> bool {
+    let kinds = r.shifts.len()
+    let have: Vec<u64> = Vec.filled(r.days * kinds, 0u64)
+    for p in 0..r.people {
+        for d in 0..r.days {
+            let k = plan[p * r.days + d].to_u64()
+            if k > kinds {
+                return false
+            }
+            if k < kinds {
+                have[d * kinds + k] += 1
+            }
+        }
+        if !r.accepts_times(p, plan) {
+            return false
+        }
+    }
+    for i in 0..have.len() {
+        if have[i] != r.cover[i] {
+            return false
+        }
+    }
+    let worst: u64 = 0
+    let total: u64 = 0
+    for n in r.broken_counts(plan) {
+        worst = std.num.max(worst, n)
+        total += n
+    }
+    if limits.worst is .Some(most) {
+        if worst > most {
+            return false
+        }
+    }
+    if limits.total is .Some(most) {
+        if total > most {
+            return false
+        }
+    }
+    true
+}
+
+/// Checks the rest and the hours of one person. Day `d` starts at minute `(d + 1) * DAY`, and there
+/// is no work on the day before the roster or on the day after it.
+fn Roster.accepts_times(r: Roster, person: u64, plan: Vec<u8>) -> bool {
+    let fortnights = (r.days + 13) / 14
+    let rests: Vec<u64> = Vec.filled(fortnights, 0u64)
+    let hours: Vec<u64> = [0u64]
+    let worked = false
+    let end: u64 = 0
+    for d in 0..r.days + 1 {
+        let k = if d < r.days { plan[person * r.days + d].to_u64() } else { r.shifts.len() }
+        if d < r.days {
+            hours.push(hours[d] + r.minutes(k))
+            if k == r.shifts.len() {
+                continue
+            }
+        }
+        let start = if d < r.days { (d + 1) * DAY + r.shifts[k].start } else { (r.days + 2) * DAY }
+        if worked && start < end + DAILY_REST {
+            return false
+        }
+        // A gap gives one weekly rest for each 24 hours after its first 11 hours.
+        for w in 0..fortnights {
+            let from = std.num.max(end, (w * 14 + 1) * DAY)
+            let to = std.num.min(start, (std.num.min(w * 14 + 14, r.days) + 1) * DAY)
+            if from < to && start > end + DAILY_REST {
+                rests[w] += std.num.min(to - from, start - end - DAILY_REST) / DAY
+            }
+        }
+        if d < r.days {
+            worked = true
+            end = (d + 1) * DAY + r.shifts[k].end
+        }
+    }
+    for w in 0..fortnights {
+        if rests[w] < std.num.min(14u64, r.days - w * 14) / 7 {
+            return false
+        }
+    }
+    let span = std.num.min(r.days, REFERENCE_DAYS)
+    for a in 0..r.days - span + 1 {
+        if (hours[a + span] - hours[a]) * 7 > span * WEEKLY_LIMIT {
+            return false
+        }
+    }
+    true
 }
 
 /// The part of a roster that a search can change: some people, on the days `from..to`.

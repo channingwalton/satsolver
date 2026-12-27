@@ -55,6 +55,7 @@ test "improvement keeps the roster valid and the counts correct" {
             score = m.best_score
         }
         assert obeys(x, m.plan) && obeys(x, m.best)
+        assert x.accepts(m.plan, Limits {}) && x.accepts(m.best, Limits {})
         assert Improver.new(x, m.plan, 1).score() == m.score()
         assert Improver.new(x, m.best, 1).score() == score
     }

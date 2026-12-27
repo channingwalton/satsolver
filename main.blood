@@ -36,32 +36,43 @@ fn render_model(model: Vec<bool>) -> std.bytes.Bytes {
     move out
 }
 
-/// Finds a roster that obeys the rules and the limits. `--minimise` then improves it for a time,
-/// without the limits, and writes each better score to the error output.
-fn solve_roster(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
-    let limits = Limits {}
-    let seconds: u64 = 0
-    let seed: u64 = 1
+struct Options { limits: Limits, seconds: u64, seed: u64 }
+
+/// Reads the options after the file name. The result is `None` if they are not correct.
+fn parse_options(args: Vec<str>) -> Option<Options> {
+    let o = Options { limits: Limits {}, seconds: 0, seed: 1 }
     let i: u64 = 2
-    while i + 1 < args.len() {
-        let n = number(args, i + 1)?
+    while i < args.len() {
+        let value: Option<u64> = try number(args, i + 1)
+        let .Some(n) = value else {
+            return .None
+        }
         if args[i] == "--worst" {
-            limits.worst = .Some(n)
+            o.limits.worst = .Some(n)
         } else if args[i] == "--total" {
-            limits.total = .Some(n)
-        } else if args[i] == "--minimise" {
-            seconds = n
-        } else if args[i] == "--seed" {
-            seed = n
+            o.limits.total = .Some(n)
+        } else if args[i] == "--minimise" && n <= MOST_SECONDS {
+            o.seconds = n
+        } else if args[i] == "--seed" && n <= std.u32.MAX.to_u64() {
+            o.seed = n
         } else {
-            std.sys.Stdio.eprintln(USAGE)
-            return 2
+            return .None
         }
         i += 2
     }
+    .Some(move o)
+}
+
+/// Finds a roster that obeys the rules and the limits. `--minimise` then improves it for a time,
+/// within the limits, and writes the first score and each better score to the error output.
+fn solve_roster(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+    let .Some(o) = parse_options(args) else {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
     let r = parse_roster(std.sys.Fs.read_text(args[1])?)?
     let t0 = std.perf.now_ns()
-    let s = r.solver(limits)
+    let s = r.solver(o.limits)
     let t1 = std.perf.now_ns()
     let status = s.solve(std.u64.MAX)
     let t2 = std.perf.now_ns()
@@ -69,13 +80,21 @@ fn solve_roster(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails 
     std.sys.Stdio.write_out("c build_us ${(t1 - t0) / 1000}\nc solve_us ${(t2 - t1) / 1000}\n")?
     std.sys.Stdio.write_out("c conflicts ${st.conflicts} decisions ${st.decisions} propagations ${st.propagations} vivified ${st.vivified}/${st.vivify_tried}\n")?
     if status == Status.Sat {
-        std.sys.Stdio.write_out("s SATISFIABLE\n")?
         let plan = r.plan(s)
-        if seconds > 0 {
-            let m = Improver.new(r, plan, seed)
-            m.run(r, t0 + seconds * 1000000000) { now => std.sys.Stdio.eprintln("c ${(std.perf.now_ns() - t0) / 1000000} ms highest ${now.worst} total ${now.total}") }
+        if o.seconds > 0 {
+            let m = Improver.new(r, plan, o.seed)
+            if o.limits.total is .Some(most) {
+                m.most_total = most
+            }
+            std.sys.Stdio.eprintln("c ${(t2 - t0) / 1000000} ms highest ${m.best_score.worst} total ${m.best_score.total}")
+            m.run(r, t0 + o.seconds * 1000000000) { now => std.sys.Stdio.eprintln("c ${(std.perf.now_ns() - t0) / 1000000} ms highest ${now.worst} total ${now.total}") }
             plan = m.best.clone()
         }
+        if !r.accepts(plan, o.limits) {
+            std.sys.Stdio.eprintln("internal error: the roster breaks a rule or a limit")
+            return 3
+        }
+        std.sys.Stdio.write_out("s SATISFIABLE\n")?
         std.sys.Stdio.write_out(r.render(plan).view_of())?
         return 10
     }
@@ -83,11 +102,14 @@ fn solve_roster(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails 
     20
 }
 
+// One year. The clock is in nanoseconds, so a much larger number overflows.
+const MOST_SECONDS: u64 = 31536000
+
 const USAGE: str = "usage: satsolver FILE.cnf [--quiet]\n       satsolver roster FILE [--worst N] [--total N] [--minimise SECONDS] [--seed N]"
 
 /// Usage: satsolver FILE.cnf [--quiet]
 ///        satsolver roster FILE [--worst N] [--total N] [--minimise SECONDS] [--seed N]
-/// Exit status: 10 satisfiable, 20 unsatisfiable, 0 unknown, 2 usage error, 3 wrong model.
+/// Exit status: 10 satisfiable, 20 unsatisfiable, 0 unknown, 2 usage error, 3 wrong model or roster.
 pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
     provide { std.sys.Host } {
         let args = std.os.args()

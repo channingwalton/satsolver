@@ -1,0 +1,150 @@
+namespace satsolver
+
+fn parsed(text: str) -> Option<Roster> {
+    let r: Option<Roster> = try parse_roster(text)
+    move r
+}
+
+fn parses(text: str) -> bool {
+    parsed(text).is_some()
+}
+
+fn with_shifts(kinds: u64) -> Option<Roster> {
+    let text = "roster 1 7\n"
+    for _k in 0..kinds {
+        text = "${text}shift S 420 900\n"
+    }
+    parsed(text)
+}
+
+test "a shift must end after its start and before the rest of the day after next" {
+    assert !parses("roster 1 7\nshift A 420 100\n")
+    assert !parses("roster 1 7\nshift A 420 420\n")
+    assert !parses("roster 1 7\nshift A 420 18446744073709551615\n")
+    // Two days, plus the earliest start at 04:00, minus 11 hours, is minute 2460.
+    assert parses("roster 1 7\nshift duty 1080 2460\nshift dawn 240 720\n")
+    assert !parses("roster 1 7\nshift duty 1080 2461\nshift dawn 240 720\n")
+    assert !parses("roster 1 7\nshift long 1380 2400\nshift early 0 240\ncover 0 0 1\ncover 2 1 1\n")
+}
+
+test "missing cover lines mean that nobody works" {
+    let .Some(r) = parsed("roster 1 7\nshift A 420 900\n") else {
+        assert false
+        return
+    }
+    let s = r.solver(Limits {})
+    assert s.solve(std.u64.MAX) == Status.Sat
+    let plan = r.plan(s)
+    assert r.accepts(plan, Limits {})
+    for k in plan {
+        assert k == 1
+    }
+}
+
+test "a roster has at most 255 shifts, and a day off stays a day off" {
+    assert with_shifts(256).is_none()
+    let .Some(r) = with_shifts(255) else {
+        assert false
+        return
+    }
+    let s = r.solver(Limits {})
+    assert s.solve(std.u64.MAX) == Status.Sat
+    for k in r.plan(s) {
+        assert k == 255
+    }
+}
+
+/// Reports whether one person can work `row`, when the cover is exactly this row. Shift 0 is early,
+/// 1 is late, 2 is a night, 3 has 13 hours and 4 is a day off.
+fn accepts_row(row: Vec<u8>) -> bool {
+    let r = Roster { people: 1, days: row.len(), shifts: [Shift { start: 420, end: 900 }, Shift { start: 840, end: 1320 }, Shift { start: 1320, end: 1860 }, Shift { start: 420, end: 1200 }] }
+    r.cover = Vec.filled(row.len() * 4, 0u64)
+    r.wishes = Vec.filled(row.len(), Option<Wish>.None)
+    for d in 0..row.len() {
+        if row[d] < 4 {
+            r.cover[d * 4 + row[d].to_u64()] += 1
+        }
+    }
+    r.accepts(row, Limits {})
+}
+
+test "the final check finds each broken rule" {
+    assert accepts_row([0u8, 0, 0, 0, 0, 0, 4])
+    // No weekly rest.
+    assert !accepts_row([0u8, 0, 0, 0, 0, 0, 0])
+    // 33 hours between a late and an early shift, and a night that ends on the last free day.
+    assert !accepts_row([0u8, 0, 1, 4, 0, 0, 0])
+    assert !accepts_row([0u8, 0, 0, 0, 0, 2, 4])
+    // 40 hours between two late shifts.
+    assert accepts_row([1u8, 1, 4, 1, 1, 1, 1])
+    // 9 hours between a late and an early shift.
+    assert !accepts_row([1u8, 0, 4, 4, 4, 4, 4])
+    // 52 hours of work in one week, against 39.
+    assert !accepts_row([3u8, 3, 3, 3, 4, 4, 4])
+    assert accepts_row([3u8, 3, 3, 4, 4, 4, 4])
+    // Both weekly rests can be in one week of a fortnight.
+    assert accepts_row([0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4, 4])
+    assert !accepts_row([0u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 4])
+}
+
+test "the final check finds wrong cover and broken limits" {
+    let .Some(r) = parsed("roster 1 7\nshift A 420 900\ncover 0 0 1\npref 0 0 off\n") else {
+        assert false
+        return
+    }
+    let works: Vec<u8> = [0u8, 1, 1, 1, 1, 1, 1]
+    let free: Vec<u8> = [1u8, 1, 1, 1, 1, 1, 1]
+    assert r.accepts(works, Limits { worst: .Some(1), total: .Some(1) })
+    assert !r.accepts(works, Limits { worst: .Some(0) })
+    assert !r.accepts(works, Limits { total: .Some(0) })
+    assert !r.accepts(free, Limits {})
+}
+
+test "improvement keeps the limit on the total" {
+    let .Some(r) = parsed("roster 3 7\nshift early 420 900\nshift late 840 1320\ncover 0 0 1\ncover 0 1 1\ncover 1 0 1\npref 0 0 off\npref 1 0 want 0\npref 2 0 off\npref 0 1 want 1\npref 2 1 want 0\n") else {
+        assert false
+        return
+    }
+    for limited in [true, false] {
+        let s = r.solver(Limits { total: .Some(2) })
+        assert s.solve(std.u64.MAX) == Status.Sat
+        let m = Improver.new(r, r.plan(s), 1)
+        if limited {
+            m.most_total = 2
+        }
+        for k in 0..300u64 {
+            let _ = m.round(r, k % m.shapes.len(), k % 3 == 0, 1, 1000)
+        }
+        // Without the limit, a total of 3 gives a lower highest count.
+        assert m.best_score == (if limited { Score { worst: 2, total: 2 } } else { Score { worst: 1, total: 3 } })
+        assert r.accepts(m.best, Limits { total: .Some(m.best_score.total) })
+    }
+}
+
+test "roster options need a known name and a number" {
+    let .Some(o) = parse_options(["roster", "f", "--total", "0", "--seed", "7"]) else {
+        assert false
+        return
+    }
+    assert o.limits.total == .Some(0) && o.limits.worst.is_none() && o.seed == 7
+    assert parse_options(["roster", "f"]).is_some()
+    assert parse_options(["roster", "f", "--total"]).is_none()
+    assert parse_options(["roster", "f", "--total", "x"]).is_none()
+    assert parse_options(["roster", "f", "--other", "1"]).is_none()
+    assert parse_options(["roster", "f", "--minimise", "99999999999"]).is_none()
+    assert parse_options(["roster", "f", "--seed", "99999999999"]).is_none()
+}
+
+fn cnf_parses(text: str) -> bool {
+    let f: Option<Cnf> = try parse_dimacs(std.bytes.of_str(text).view_of())
+    f.is_some()
+}
+
+test "a formula has one header first, and at least the declared clauses" {
+    assert cnf_parses("p cnf 2 2\n1 0\n-2 0\n")
+    assert cnf_parses("c comment\np cnf 1 1\n1 0\n%\n0\n")
+    assert cnf_parses("p cnf 1 1\n3 0\n1 0\n")
+    assert !cnf_parses("p cnf 1 2\n1 0\n")
+    assert !cnf_parses("p cnf 3 1\n3 0\np cnf 1 1\n")
+    assert !cnf_parses("3 0\np cnf 1 1\n")
+}

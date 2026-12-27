@@ -163,7 +163,8 @@ This solver is faster at finding valid rosters, and much slower when the total i
 
 `satsolver roster FILE --minimise SECONDS [--seed N]` finds a roster, then improves it with large
 neighbourhood search on one thread. It frees a small block of people and days, keeps the rest, and
-asks the search for a better block. It does not prove that a result is optimal.
+asks the search for a better block. It does not prove that a result is optimal. `--worst` and
+`--total` still apply to the final roster.
 
 This table has 26-week rosters, with results as `highest/total`. The solver was tuned on rosters 1
 to 3 only. "Proven" means that CP-SAT proved this result optimal, or that it equals CP-SAT's bound.
@@ -191,6 +192,8 @@ hours a week leaves room below the limit of 48. `bench/roster_minimise.py` repea
   objectives or global constraints, so it does not replace CP-SAT for other scheduling problems.
 - It uses one thread. Only `--minimise` has a time limit, and it starts after the first valid roster.
 - It does not prove that a roster is optimal.
+- A roster can have at most 255 shift types. Each shift must end at least 11 hours before the earliest
+  shift start two days later.
 - It does not write a proof for an unsatisfiable result.
 
 ## Development

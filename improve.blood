@@ -26,6 +26,8 @@ pub struct Improver {
     plan: Vec<u8>
     pub best: Vec<u8>
     pub best_score: Score
+    // `best` never has a higher total than this. The current plan can.
+    pub most_total: u64
     // The broken preferences of each person.
     counts: Vec<u64>
     shapes: Vec<Shape>
@@ -34,22 +36,13 @@ pub struct Improver {
 }
 
 pub fn Improver.new(r: Roster, plan: Vec<u8>, seed: u64) -> Improver {
-    let counts: Vec<u64> = []
-    for p in 0..r.people {
-        let n: u64 = 0
-        for d in 0..r.days {
-            if r.breaks(p, d, plan[p * r.days + d].to_u64()) {
-                n += 1
-            }
-        }
-        counts.push(n)
-    }
+    let counts = r.broken_counts(plan)
     let shapes: Vec<Shape> = []
     for (people, days) in [(50u64, 1u64), (50u64, 2u64), (30u64, 3u64), (20u64, 5u64), (14u64, 7u64), (10u64, 14u64), (5u64, 28u64)] {
         let n = std.num.min(people, r.people)
         shapes.push(Shape { people: n, days: std.num.min(days, r.days), rate: 1.0e9, tried: 0 })
     }
-    let m = Improver { plan: plan.clone(), best: plan.clone(), best_score: Score { worst: 0, total: 0 }, counts, shapes, dice: Dice { x: seed * 7919 + 88172645463325252 }, rounds: 0 }
+    let m = Improver { plan: plan.clone(), best: plan.clone(), best_score: Score { worst: 0, total: 0 }, most_total: std.u64.MAX, counts, shapes, dice: Dice { x: seed * 7919 + 88172645463325252 }, rounds: 0 }
     m.best_score = m.score()
     m
 }
@@ -161,7 +154,7 @@ fn Improver.round(mut m: Improver, r: Roster, at: u64, balance: bool, extra: u64
             }
         }
         let score = m.score()
-        if score.better(m.best_score) {
+        if score.better(m.best_score) && score.total <= m.most_total {
             m.best_score = score
             m.best = m.plan.clone()
         }
