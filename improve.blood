@@ -122,7 +122,7 @@ fn Improver.round(mut m: Improver, r: Roster, at: u64, balance: bool, extra: u64
         for d in b.from..b.to {
             for k in 0..r.shifts.len() + 1 {
                 let now = m.plan[b.people[i] * r.days + d].to_u64() == k
-                s.saved[(r.lit(b, i, d, k) >> 1).to_u64()] = if now { 1i8 } else { -1i8 }
+                s.prefer(r.lit(b, i, d, k) ^ (if now { 0u32 } else { 1u32 }))
             }
         }
     }
@@ -133,14 +133,14 @@ fn Improver.round(mut m: Improver, r: Roster, at: u64, balance: bool, extra: u64
         r.store(s, b, mut m.plan)
         let now: u64 = 0
         for l in all {
-            if s.vals[l.to_u64()] > 0 {
+            if s.is_true(l) {
                 now += 1
             }
         }
         if now == 0 {
             break
         }
-        s.backtrack(0)
+        s.reset()
         s.add_at_most_count(all, now - 1)
     }
     if found {

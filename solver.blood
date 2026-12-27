@@ -58,69 +58,69 @@ pub struct Stats {
 /// Conflict-driven clause learning search over a clause arena.
 /// A clause reference is the arena index of a header (size, meta, scan position), then the literals.
 pub struct Solver {
-    nvars: u64
-    ok: bool
-    arena: Vec<u32>
-    clauses: Vec<u32>
-    learnts: Vec<u32>
-    watches: Vec<Vec<Watch>>
-    vals: Vec<i8>
-    level: Vec<u32>
-    reason: Vec<u32>
-    trail: Vec<u32>
-    lim: Vec<u32>
-    qhead: u64
+    priv nvars: u64
+    priv ok: bool
+    priv arena: Vec<u32>
+    priv clauses: Vec<u32>
+    priv learnts: Vec<u32>
+    priv watches: Vec<Vec<Watch>>
+    priv vals: Vec<i8>
+    priv level: Vec<u32>
+    priv reason: Vec<u32>
+    priv trail: Vec<u32>
+    priv lim: Vec<u32>
+    priv qhead: u64
     // Conflict analysis.
-    mark: Vec<u8>
-    analyzed: Vec<u32>
-    minimized: Vec<u32>
-    learnt: Vec<u32>
-    stamp: Vec<u64>
-    stamp_now: u64
-    lit_stamp: Vec<u64>
-    lit_now: u64
+    priv mark: Vec<u8>
+    priv analyzed: Vec<u32>
+    priv minimized: Vec<u32>
+    priv learnt: Vec<u32>
+    priv stamp: Vec<u64>
+    priv stamp_now: u64
+    priv lit_stamp: Vec<u64>
+    priv lit_now: u64
     // Phases.
-    saved: Vec<i8>
-    target: Vec<i8>
-    best: Vec<i8>
-    target_len: u64
-    best_len: u64
+    priv saved: Vec<i8>
+    priv target: Vec<i8>
+    priv best: Vec<i8>
+    priv target_len: u64
+    priv best_len: u64
     // Activity heap for stable mode.
-    act: Vec<f64>
-    act_inc: f64
-    heap: Vec<u32>
-    hpos: Vec<u32>
+    priv act: Vec<f64>
+    priv act_inc: f64
+    priv heap: Vec<u32>
+    priv hpos: Vec<u32>
     // Move-to-front queue for focused mode.
-    qprev: Vec<u32>
-    qnext: Vec<u32>
-    btab: Vec<u64>
-    bumped: u64
-    qlast: u32
-    qfirst: u32
-    qsearch: u32
+    priv qprev: Vec<u32>
+    priv qnext: Vec<u32>
+    priv btab: Vec<u64>
+    priv bumped: u64
+    priv qlast: u32
+    priv qfirst: u32
+    priv qsearch: u32
     // Schedules.
-    stable: bool
-    fast: Ema
-    slow: Ema
+    priv stable: bool
+    priv fast: Ema
+    priv slow: Ema
     // The averages of the mode that is not active.
-    other_fast: Ema
-    other_slow: Ema
-    ticks: u64
-    next_restart: u64
-    luby_u: u64
-    luby_v: u64
-    next_reduce: u64
-    next_rephase: u64
-    rephases: u64
-    next_mode: u64
-    mode_ticks: u64
-    mode_start: u64
-    modes: u64
-    fixed_seen: u64
-    viv_ticks: u64
-    viv_turn: u64
-    walk_ticks: u64
-    linear: Linear
+    priv other_fast: Ema
+    priv other_slow: Ema
+    priv ticks: u64
+    priv next_restart: u64
+    priv luby_u: u64
+    priv luby_v: u64
+    priv next_reduce: u64
+    priv next_rephase: u64
+    priv rephases: u64
+    priv next_mode: u64
+    priv mode_ticks: u64
+    priv mode_start: u64
+    priv modes: u64
+    priv fixed_seen: u64
+    priv viv_ticks: u64
+    priv viv_turn: u64
+    priv walk_ticks: u64
+    priv linear: Linear
     pub stats: Stats
 }
 
@@ -335,7 +335,7 @@ fn Solver.alloc(mut s: Solver, lits: [u32], learnt: bool, glue: u32) -> u32 {
     c
 }
 
-/// Adds an input clause. The solver must be at decision level zero.
+/// Adds an input clause. The solver must be at decision level zero: after `solve`, call `reset` first.
 pub fn Solver.add_clause(mut s: Solver, input: [u32]) {
     if !s.ok {
         return
@@ -1462,4 +1462,21 @@ pub fn Solver.solve(mut s: Solver, max_conflicts: u64) -> Status {
 /// The value of each variable after `solve` returned `Sat`.
 pub fn Solver.model(s: Solver) -> Vec<bool> {
     [s.vals[v * 2] > 0 for v in 0..s.nvars]
+}
+
+// ---- Use by other packages ----
+
+/// Makes `l` the first value that the search tries for its variable.
+pub fn Solver.prefer(mut s: Solver, l: u32) {
+    s.saved[(l >> 1).to_u64()] = if (l & 1) == 0 { 1i8 } else { -1i8 }
+}
+
+/// Reports whether the literal is true after `solve` returned `Sat`.
+pub fn Solver.is_true(s: Solver, l: u32) -> bool {
+    s.vals[l.to_u64()] > 0
+}
+
+/// Removes the assignment that `solve` found, so that you can add constraints. Fixed values stay.
+pub fn Solver.reset(mut s: Solver) {
+    s.backtrack(0)
 }

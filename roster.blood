@@ -339,10 +339,11 @@ fn Roster.broken(r: Roster, b: Block, i: u64) -> Vec<u32> {
 fn Roster.block_solver(r: Roster, b: Block, plan: Vec<u8>) -> Solver {
     let kinds = r.shifts.len()
     let n = b.people.len()
-    let s = Solver.new(n * (b.to - b.from + b.tail) * (kinds + 2))
+    let nvars = n * (b.to - b.from + b.tail) * (kinds + 2)
+    let s = Solver.new(nvars)
     // Most people do not work most shifts, so "no" is the better first guess.
-    for v in 0..s.nvars {
-        s.saved[v] = if v % (kinds + 2) < kinds { -1i8 } else { 1i8 }
+    for v in 0..nvars {
+        s.prefer((v * 2).to_u32() + (if v % (kinds + 2) < kinds { 1u32 } else { 0u32 }))
     }
     let inside: Vec<bool> = Vec.filled(r.people, false)
     for p in b.people {
@@ -513,7 +514,7 @@ fn Roster.store(r: Roster, s: Solver, b: Block, mut plan: Vec<u8>) {
     for i in 0..b.people.len() {
         for d in b.from..b.to {
             for k in 0..r.shifts.len() + 1 {
-                if s.vals[r.lit(b, i, d, k).to_u64()] > 0 {
+                if s.is_true(r.lit(b, i, d, k)) {
                     plan[b.people[i] * r.days + d] = k.to_u8()
                 }
             }
