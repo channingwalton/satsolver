@@ -1,0 +1,8 @@
+Package {
+    name: "roster"
+    version: "0.1.0"
+    entry: "roster.main"
+    deps: [
+        Dep { name: "satsolver", source: .Path { path: "../satsolver" } }
+    ]
+}
