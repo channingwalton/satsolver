@@ -5,10 +5,12 @@ const DAY: u64 = 1440
 const DAILY_REST: u64 = 660
 const WEEKLY_LIMIT: u64 = 2880
 const REFERENCE_DAYS: u64 = 119
+// Far more than any shift needs, and small enough for a weight in a constraint.
+const MOST_MINUTES: u64 = 1000000000
 // A plan stores each shift, and the day off after the last shift, in one byte.
 const MOST_SHIFTS: u64 = 255
 
-/// Times are minutes after midnight. An `end` above `DAY` is on the next day.
+/// Times are minutes after midnight. An `end` above `DAY` is on a later day.
 @derive(Copy)
 pub struct Shift { start: u64, end: u64 }
 
@@ -50,23 +52,28 @@ priv fn number_below(fields: Vec<str>, i: u64, end: u64) -> u64 fails { std.Malf
     n
 }
 
-/// Parses the text that `bench/roster.py` writes. Shifts must come before cover and preferences.
-/// A person can have one preference for each day. A missing cover line means zero people.
-/// The rest rules compare the shifts of adjacent days only, so a shift must end 11 hours before the
-/// earliest start two days later.
+/// Parses the text that `bench/roster.py` writes. The one `roster` line must be first.
+/// Shifts must come before cover and preferences. A person can have one preference for each day.
+/// A missing cover line means zero people.
 pub fn parse_roster(text: str) -> Roster fails { std.Malformed } {
     let r = Roster {}
+    let header = false
     for line in text.lines() {
         let f = line.trim().split(" ")
         if f[0] == "" {
             continue
         }
+        // Cover and preferences are stored by the size of the roster, so the size cannot change.
+        if header == (f[0] == "roster") {
+            fail std.Malformed { at: 0 }
+        }
         if f[0] == "roster" {
+            header = true
             r.people = number(f, 1)?
             r.days = number(f, 2)?
         } else if f[0] == "shift" {
             let start = number_below(f, 2, DAY)?
-            let end = number_below(f, 3, 3 * DAY)?
+            let end = number_below(f, 3, MOST_MINUTES)?
             if end <= start || r.shifts.len() == MOST_SHIFTS {
                 fail std.Malformed { at: 3 }
             }
@@ -107,6 +114,9 @@ pub fn parse_roster(text: str) -> Roster fails { std.Malformed } {
             fail std.Malformed { at: 0 }
         }
     }
+    if !header {
+        fail std.Malformed { at: 0 }
+    }
     if r.wishes.len() == 0 {
         r.wishes = Vec.filled(r.people * r.days, Option<Wish>.None)
     }
@@ -115,12 +125,6 @@ pub fn parse_roster(text: str) -> Roster fails { std.Malformed } {
     }
     if r.cover.len() != r.days * r.shifts.len() {
         fail std.Malformed { at: 0 }
-    }
-    let first = r.first_start()
-    for k in r.shifts {
-        if k.end + DAILY_REST > 2 * DAY + first {
-            fail std.Malformed { at: 0 }
-        }
     }
     r
 }
@@ -134,18 +138,41 @@ fn Roster.first_start(r: Roster) -> u64 {
     first
 }
 
-/// Reports whether shift `b` starts too soon on the day after shift `a`. A day off never does.
-fn Roster.too_soon(r: Roster, a: u64, b: u64) -> bool {
-    a < r.shifts.len() && b < r.shifts.len() && DAY + r.shifts[b].start < r.shifts[a].end + DAILY_REST
+/// The number of days after a shift that the shift, or the 11 hours of rest after it, can affect.
+fn Roster.reach(r: Roster) -> u64 {
+    let last: u64 = 0
+    for k in r.shifts {
+        last = std.num.max(last, k.end)
+    }
+    (last + DAILY_REST - 1) / DAY
 }
 
-/// Reports whether shift `a` ends so late that the 11 hours of daily rest can take a part of the
-/// next day, or that it ends after midnight. The next day then does not count as weekly rest.
-fn Roster.spoils_rest(r: Roster, a: u64) -> bool {
+/// Reports whether shift `b` starts too soon when it is `gap` days after shift `a`. A day off never
+/// does.
+fn Roster.too_soon(r: Roster, a: u64, b: u64, gap: u64) -> bool {
+    a < r.shifts.len() && b < r.shifts.len() && gap * DAY + r.shifts[b].start < r.shifts[a].end + DAILY_REST
+}
+
+/// Reports whether shift `a` takes a part of the day that is `gap` days later, or ends so late that
+/// the 11 hours of daily rest can do so. That day then does not count as weekly rest.
+fn Roster.spoils_rest(r: Roster, a: u64, gap: u64) -> bool {
     if a == r.shifts.len() {
         return false
     }
-    r.shifts[a].end > DAY || DAY + r.first_start() < r.shifts[a].end + DAILY_REST
+    r.shifts[a].end > gap * DAY || gap * DAY + r.first_start() < r.shifts[a].end + DAILY_REST
+}
+
+/// Reports whether day `day` counts as weekly rest in the row of `plan` that starts at `base`.
+fn Roster.rested(r: Roster, plan: Vec<u8>, base: u64, day: u64, reach: u64) -> bool {
+    if plan[base + day].to_u64() != r.shifts.len() {
+        return false
+    }
+    for gap in 1..std.num.min(reach, day) + 1 {
+        if r.spoils_rest(plan[base + day - gap].to_u64(), gap) {
+            return false
+        }
+    }
+    true
 }
 
 fn Roster.minutes(r: Roster, shift: u64) -> u64 {
@@ -237,7 +264,8 @@ fn Roster.accepts_times(r: Roster, person: u64, plan: Vec<u8>) -> bool {
             }
         }
         let start = if d < r.days { (d + 1) * DAY + r.shifts[k].start } else { (r.days + 2) * DAY }
-        if worked && start < end + DAILY_REST {
+        // No shift follows the last one, so it can end at any time.
+        if worked && d < r.days && start < end + DAILY_REST {
             return false
         }
         // A gap gives one weekly rest for each 24 hours after its first 11 hours. Each rest must be in
@@ -272,17 +300,24 @@ fn Roster.accepts_times(r: Roster, person: u64, plan: Vec<u8>) -> bool {
     true
 }
 
-/// The part of a roster that a search can change: some people, on the days `from..to`.
-pub struct Block { people: Vec<u64>, from: u64, to: u64 }
+/// The part of a roster that a search can change: some people, on the days `from..to`. A shift in the
+/// block decides if the `tail` days after it count as weekly rest.
+pub struct Block { people: Vec<u64>, from: u64, to: u64, tail: u64 }
+
+fn Roster.block(r: Roster, people: Vec<u64>, from: u64, to: u64) -> Block {
+    // The day after the roster is always in the tail. It never counts as rest.
+    let tail = std.num.min(r.reach(), std.num.max(r.days - to, 1))
+    Block { people: people.clone(), from, to, tail }
+}
 
 pub fn Roster.whole(r: Roster) -> Block {
-    Block { people: [p for p in 0..r.people], from: 0, to: r.days }
+    r.block([p for p in 0..r.people], 0, r.days)
 }
 
 /// The literal for "person `i` of the block works this shift on this day". Shift `shifts.len()` is
 /// a day off, and `shifts.len() + 1` is a free day that counts as weekly rest.
 fn Roster.lit(r: Roster, b: Block, i: u64, day: u64, shift: u64) -> u32 {
-    (((i * (b.to - b.from + 1) + day - b.from) * (r.shifts.len() + 2) + shift) * 2).to_u32()
+    (((i * (b.to - b.from + b.tail) + day - b.from) * (r.shifts.len() + 2) + shift) * 2).to_u32()
 }
 
 /// The literals that are true when person `i` of the block has a broken preference in the block.
@@ -304,7 +339,7 @@ fn Roster.broken(r: Roster, b: Block, i: u64) -> Vec<u32> {
 fn Roster.block_solver(r: Roster, b: Block, plan: Vec<u8>) -> Solver {
     let kinds = r.shifts.len()
     let n = b.people.len()
-    let s = Solver.new(n * (b.to - b.from + 1) * (kinds + 2))
+    let s = Solver.new(n * (b.to - b.from + b.tail) * (kinds + 2))
     // Most people do not work most shifts, so "no" is the better first guess.
     for v in 0..s.nvars {
         s.saved[v] = if v % (kinds + 2) < kinds { -1i8 } else { 1i8 }
@@ -342,6 +377,7 @@ fn Roster.block_solver(r: Roster, b: Block, plan: Vec<u8>) -> Solver {
 fn Roster.add_person(r: Roster, mut s: Solver, b: Block, i: u64, plan: Vec<u8>) {
     let kinds = r.shifts.len()
     let base = b.people[i] * r.days
+    let reach = std.num.min(r.reach(), r.days)
     let row: Vec<u32> = []
     for d in b.from..b.to {
         row.clear()
@@ -353,23 +389,25 @@ fn Roster.add_person(r: Roster, mut s: Solver, b: Block, i: u64, plan: Vec<u8>) 
             for y in 0..x {
                 s.add_clause([r.lit(b, i, d, x) ^ 1, r.lit(b, i, d, y) ^ 1])
             }
-            if d == b.from && d > 0 && r.too_soon(plan[base + d - 1].to_u64(), x) {
-                s.add_clause([r.lit(b, i, d, x) ^ 1])
-            }
-            if d + 1 == b.to && b.to < r.days && r.too_soon(x, plan[base + b.to].to_u64()) {
-                s.add_clause([r.lit(b, i, d, x) ^ 1])
-            }
-            if d + 1 < b.to {
-                for y in 0..kinds {
-                    if r.too_soon(x, y) {
-                        s.add_clause([r.lit(b, i, d, x) ^ 1, r.lit(b, i, d + 1, y) ^ 1])
+            for gap in 1..reach + 1 {
+                if d < b.from + gap && d >= gap && r.too_soon(plan[base + d - gap].to_u64(), x, gap) {
+                    s.add_clause([r.lit(b, i, d, x) ^ 1])
+                }
+                if d + gap >= b.to && d + gap < r.days && r.too_soon(x, plan[base + d + gap].to_u64(), gap) {
+                    s.add_clause([r.lit(b, i, d, x) ^ 1])
+                }
+                if d + gap < b.to {
+                    for y in 0..kinds {
+                        if r.too_soon(x, y, gap) {
+                            s.add_clause([r.lit(b, i, d, x) ^ 1, r.lit(b, i, d + gap, y) ^ 1])
+                        }
                     }
                 }
             }
         }
     }
-    // Day `to` is fixed, but the last shift of the block decides if it counts as weekly rest.
-    for d in b.from..b.to + 1 {
+    // The days of the tail are fixed, but a shift in the block can stop them from being weekly rest.
+    for d in b.from..b.to + b.tail {
         let rest = r.lit(b, i, d, kinds + 1)
         if d < b.to {
             s.add_clause([rest ^ 1, r.lit(b, i, d, kinds)])
@@ -381,27 +419,30 @@ fn Roster.add_person(r: Roster, mut s: Solver, b: Block, i: u64, plan: Vec<u8>) 
                 s.add_clause([rest ^ 1])
             }
         }
-        for k in 0..kinds {
-            if !r.spoils_rest(k) {
-                continue
-            }
-            if d > b.from {
-                s.add_clause([rest ^ 1, r.lit(b, i, d - 1, k) ^ 1])
-            } else if d > 0 && plan[base + d - 1].to_u64() == k {
-                s.add_clause([rest ^ 1])
+        for gap in 1..std.num.min(reach, d) + 1 {
+            let before = d - gap
+            for k in 0..kinds {
+                if !r.spoils_rest(k, gap) {
+                    continue
+                }
+                if before >= b.from && before < b.to {
+                    s.add_clause([rest ^ 1, r.lit(b, i, before, k) ^ 1])
+                } else if plan[base + before].to_u64() == k {
+                    s.add_clause([rest ^ 1])
+                }
             }
         }
     }
     // One weekly rest in a last single week, and two in each fortnight.
     let from = b.from / 14 * 14
-    while from < std.num.min(b.to + 1, r.days) {
+    while from < std.num.min(b.to + b.tail, r.days) {
         let to = std.num.min(from + 14, r.days)
         let need = (to - from) / 7
         row.clear()
         for d in from..to {
-            if d >= b.from && d <= b.to {
+            if d >= b.from && d < b.to + b.tail {
                 row.push(r.lit(b, i, d, kinds + 1))
-            } else if need > 0 && plan[base + d].to_u64() == kinds && (d == 0 || !r.spoils_rest(plan[base + d - 1].to_u64())) {
+            } else if need > 0 && r.rested(plan, base, d, reach) {
                 need -= 1
             }
         }

@@ -49,6 +49,16 @@ class Generator(unittest.TestCase):
             with self.assertRaises(ValueError):
                 roster.read(path)
 
+    def test_one_header_before_all_other_lines(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "r"
+            for text in ("", "shift a 420 900\nroster 1 7\n", "roster 1 7\nshift a 420 900\nroster 2 7\n"):
+                path.write_text(text)
+                with self.assertRaises(ValueError):
+                    roster.read(path)
+            path.write_text("\nroster 1 7\n")
+            self.assertEqual(roster.read(path), roster.Instance(1, 7))
+
 
 class Checker(unittest.TestCase):
     def test_cover(self):
@@ -118,6 +128,16 @@ class CpSat(unittest.TestCase):
     def test_weekly_rest_is_inside_the_week(self):
         self.assertEqual(self.status(1200, 1440, 6), "OPTIMAL")
         self.assertEqual(self.status(1200, 1680, 6), "INFEASIBLE")
+
+    def test_a_long_shift_affects_each_day_that_it_reaches(self):
+        import roster_cpsat
+
+        # Four short shifts, then one that ends on the last day, or at the midnight before it.
+        cover = {(d, 0): 1 for d in range(4)} | {(4, 1): 1}
+        for people, end, status in ((1, 2880, "OPTIMAL"), (1, 3000, "INFEASIBLE"), (2, 3000, "OPTIMAL")):
+            shifts = [roster.Shift("short", 900, 960), roster.Shift("long", 900, end)]
+            inst = roster.Instance(people, 7, shifts, cover)
+            self.assertEqual(roster_cpsat.run(inst, 10, 1, 1)["status"], status, (people, end))
 
 
 if __name__ == "__main__":

@@ -37,23 +37,27 @@ def build(inst, limits=None):
 
     # 11 hours of rest between shifts.
     for a in shifts:
-        bad = [b for b in shifts if inst.rest_conflict(a, b)]
-        for p in people if bad else ():
-            for d in days[:-1]:
-                m.add_at_most_one([x[p][d][a]] + [x[p][d + 1][b] for b in bad])
+        for gap in range(1, inst.reach() + 1):
+            bad = [b for b in shifts if inst.rest_conflict(a, b, gap)]
+            for p in people if bad else ():
+                for d in days[:-gap]:
+                    m.add_at_most_one([x[p][d][a]] + [x[p][d + gap][b] for b in bad])
 
     # A weekly rest is a free day after a shift that leaves room for the 11 hours of daily rest
     # outside that day. The next shift starts at `first` or later. A shift that ends after midnight
-    # takes a part of the free day. This is safe, and slightly stricter than the law.
+    # takes a part of the free day, and a longer shift can take a part of more days. This is safe, and
+    # slightly stricter than the law.
     first = min(s.start for s in inst.shifts)
-    late = [s for s in shifts if inst.shifts[s].end > roster.DAY
-            or roster.DAY - inst.shifts[s].end + first < roster.DAILY_REST]
+    late = {gap: [s for s in shifts if inst.shifts[s].end > gap * roster.DAY
+                  or gap * roster.DAY - inst.shifts[s].end + first < roster.DAILY_REST]
+            for gap in range(1, inst.reach() + 1)}
     for p in people:
         rest = [m.new_bool_var("") for _ in days]
         for d in days:
             m.add_implication(rest[d], off[p][d])
-            if d and late:
-                m.add_at_most_one([rest[d]] + [x[p][d - 1][s] for s in late])
+            for gap, spoilers in late.items():
+                if d >= gap and spoilers:
+                    m.add_at_most_one([rest[d]] + [x[p][d - gap][s] for s in spoilers])
         for a, b, need in inst.rest_periods():
             m.add(sum(rest[a:b]) >= need)
 

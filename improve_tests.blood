@@ -24,6 +24,36 @@ fn random_roster(mut r: Rng, days: u64) -> Roster {
     move x
 }
 
+/// A random roster with shifts of 1, 34 and 47 hours. It has a solution: the cover comes from a plan
+/// that has one free day after the days that each shift reaches.
+fn random_long_roster(mut r: Rng, days: u64) -> Roster {
+    let x = Roster { people: 6, days, shifts: [Shift { start: 720, end: 780 }, Shift { start: 960, end: 3000 }, Shift { start: 900, end: 3700 }] }
+    x.cover = Vec.filled(days * 3, 0u64)
+    x.wishes = Vec.filled(6 * days, Option<Wish>.None)
+    for p in 0..6u64 {
+        // At most one long shift in seven days keeps the hours below the limit for a week.
+        let d: u64 = 0
+        while d < days {
+            let k = r.below(3)
+            let start = d + r.below(3)
+            x.cover[start * 3 + k] += 1
+            if k == 0 {
+                x.cover[(start + 1) * 3] += 1
+            }
+            d += 7
+        }
+        for e in 0..days {
+            let w = r.below(6)
+            if w < 3 {
+                x.wishes[p * days + e] = .Some(.Want { shift: w })
+            } else if w == 3 {
+                x.wishes[p * days + e] = .Some(.Off)
+            }
+        }
+    }
+    move x
+}
+
 /// Checks a whole plan with the constraints of the full model.
 fn obeys(r: Roster, plan: Vec<u8>) -> bool {
     let b = r.whole()
@@ -43,8 +73,9 @@ fn possible(r: Roster, limits: Limits) -> bool {
 
 test "improvement keeps the roster valid and the counts correct" {
     let r = Rng { x: 90210 }
-    for round in 0..24u64 {
-        let x = random_roster(mut r, 7 * (1 + round % 4))
+    for round in 0..48u64 {
+        let days = 7 * (1 + round % 4)
+        let x = if round < 24 { random_roster(mut r, days) } else { random_long_roster(mut r, days) }
         let s = x.solver(Limits {})
         assert s.solve(std.u64.MAX) == Status.Sat
         let m = Improver.new(x, x.plan(s), round + 1)

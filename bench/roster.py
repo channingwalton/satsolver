@@ -2,10 +2,11 @@
 
 Usage: roster.py OUT_DIR [--people N] [--shift-types 5..10] [--weeks W ...] [--seed S]
 
-Day 0 is a Monday. Each person works at most one shift a day. The file has one item on each line:
+Day 0 is a Monday. Each person works at most one shift a day. The file has one item on each line, and
+the one "roster" line is first:
 
   roster PEOPLE DAYS
-  shift NAME START END          minutes after midnight; END > 1440 means that it ends the next day
+  shift NAME START END          minutes after midnight; END > 1440 means that it ends on a later day
   cover DAY SHIFT COUNT         exactly COUNT people work this shift; a missing line means 0
   pref PERSON DAY off           the person wants no shift on this day
   pref PERSON DAY want SHIFT    the person wants this shift on this day
@@ -99,9 +100,13 @@ class Instance:
     cover: dict = field(default_factory=dict)
     prefs: list = field(default_factory=list)
 
-    def rest_conflict(self, first, second):
-        """True if `second` cannot start on the day after `first` started."""
-        return DAY + self.shifts[second].start - self.shifts[first].end < DAILY_REST
+    def reach(self):
+        """The number of days after a shift that the shift, or the 11 hours of rest, can affect."""
+        return min(self.days, (max(s.end for s in self.shifts) + DAILY_REST - 1) // DAY)
+
+    def rest_conflict(self, first, second, gap):
+        """True if `second` cannot start `gap` days after the day on which `first` started."""
+        return gap * DAY + self.shifts[second].start - self.shifts[first].end < DAILY_REST
 
     def reference_periods(self):
         """The (first day, end day) of each period for the average hours."""
@@ -146,7 +151,11 @@ def write(inst, path):
 def read(path):
     inst, seen = None, set()
     for line in Path(path).read_text().splitlines():
+        if not line.strip():
+            continue
         kind, *v = line.split()
+        if (inst is None) != (kind == "roster"):
+            raise ValueError(f"{path}: the first line, and no other, must be the roster line: {line}")
         if kind == "roster":
             inst = Instance(int(v[0]), int(v[1]))
         elif kind == "shift":
@@ -160,6 +169,8 @@ def read(path):
             inst.prefs.append(Pref(int(v[0]), int(v[1]), v[2], int(v[3]) if len(v) > 3 else None))
         else:
             raise ValueError(f"{path}: unknown line: {line}")
+    if inst is None:
+        raise ValueError(f"{path}: no roster line")
     return inst
 
 

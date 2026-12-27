@@ -52,8 +52,36 @@ priv fn is_space(c: u8) -> bool {
     c == 32 || (c >= 9 && c <= 13)
 }
 
-/// Parses DIMACS CNF text. Variables above the declared count increase the count. Fewer clauses than
-/// the declared count are an error, because the file is then probably cut off.
+/// The position of the first byte at or after `start` that is not a space, or of the end of the line.
+priv fn skip_blanks(text: [u8], start: u64) -> u64 {
+    let i = start
+    while i < text.len() && text[i] != 10 && is_space(text[i]) {
+        i += 1
+    }
+    i
+}
+
+@derive(Copy)
+struct Number { value: u64, end: u64 }
+
+/// Reads the number at `start`: at most ten digits and at most 1000000000, with a space or the end
+/// of the text after it.
+priv fn number_at(text: [u8], start: u64) -> Number fails { std.Malformed } {
+    let i = start
+    let value: u64 = 0
+    while i < text.len() && text[i] >= 48 && text[i] <= 57 && i - start < 10 {
+        value = value * 10 + (text[i] - 48).to_u64()
+        i += 1
+    }
+    if i == start || (i < text.len() && !is_space(text[i])) || value > 1000000000 {
+        fail std.Malformed { at: i }
+    }
+    Number { value, end: i }
+}
+
+/// Parses DIMACS CNF text. The header is optional, but a header must be complete, because a file can
+/// be cut off there too. Variables above the declared count increase the count. Fewer clauses
+/// than the declared count are an error, because the file is then probably cut off.
 pub fn parse_dimacs(text: [u8]) -> Cnf fails { std.Malformed } {
     let f = Cnf.new(0)
     let n = text.len()
@@ -74,25 +102,18 @@ pub fn parse_dimacs(text: [u8]) -> Cnf fails { std.Malformed } {
                 fail std.Malformed { at: i }
             }
             header = true
-            let field: u64 = 0
-            while i < n && text[i] != 10 {
-                while i < n && text[i] != 10 && is_space(text[i]) {
-                    i += 1
-                }
-                let value: u64 = 0
-                let start = i
-                while i < n && !is_space(text[i]) {
-                    if text[i] >= 48 && text[i] <= 57 && i - start < 10 {
-                        value = value * 10 + (text[i] - 48).to_u64()
-                    }
-                    i += 1
-                }
-                if field == 2 {
-                    f.nvars = value
-                } else if field == 3 {
-                    declared = value
-                }
-                field += 1
+            let word = skip_blanks(text, i + 1)
+            // The word is "cnf".
+            if word == i + 1 || word + 3 >= n || text[word] != 99 || text[word + 1] != 110 || text[word + 2] != 102 || !is_space(text[word + 3]) {
+                fail std.Malformed { at: word }
+            }
+            let vars = number_at(text, skip_blanks(text, word + 3))?
+            let clauses = number_at(text, skip_blanks(text, vars.end))?
+            f.nvars = vars.value
+            declared = clauses.value
+            i = skip_blanks(text, clauses.end)
+            if i < n && text[i] != 10 {
+                fail std.Malformed { at: i }
             }
         } else if c == 37 {
             // SATLIB files end with a "%" line that is not part of the formula.
@@ -102,15 +123,9 @@ pub fn parse_dimacs(text: [u8]) -> Cnf fails { std.Malformed } {
             if neg {
                 i += 1
             }
-            let start = i
-            let value: u64 = 0
-            while i < n && text[i] >= 48 && text[i] <= 57 && i - start < 10 {
-                value = value * 10 + (text[i] - 48).to_u64()
-                i += 1
-            }
-            if i == start || (i < n && !is_space(text[i])) || value > 1000000000 {
-                fail std.Malformed { at: i }
-            }
+            let number = number_at(text, i)?
+            let value = number.value
+            i = number.end
             if value == 0 {
                 f.end_clause()
             } else {

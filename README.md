@@ -116,8 +116,8 @@ gives the rules, the format and the simplifications.
 
 Both solvers use a weekly rest rule that is slightly stricter than the regulations. After a shift that
 ends late, a day off counts as weekly rest only if the earliest shift of the next day would also leave
-enough rest, even when the person starts later. A day off after a shift that ends after midnight
-never counts. "Optimal", "proven" and "impossible" below are for this
+enough rest, even when the person starts later. A day off never counts if a shift from an earlier
+day ends in it. "Optimal", "proven" and "impossible" below are for this
 stricter rule.
 
 The objective is the highest personal count of broken preferences, then the total. Each cell gives
@@ -202,8 +202,7 @@ hours a week leaves room below the limit of 48. `bench/roster_minimise.py` repea
 - For a roster, `UNSATISFIABLE` means that no roster obeys the stricter weekly rest rule
   [above](#staff-rosters). A roster that obeys the regulations can still exist.
 - It does not prove that a roster is optimal.
-- A roster can have at most 255 shift types. Each shift must end at least 11 hours before the earliest
-  shift start two days later.
+- A roster can have at most 255 shift types.
 - It does not write a proof for an unsatisfiable result.
 
 ## Development

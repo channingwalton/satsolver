@@ -77,7 +77,7 @@ fn Improver.choose(mut m: Improver, r: Roster, shape: Shape, balance: bool, wors
     }
     keyed.sort_unstable()
     keyed.reverse()
-    Block { people: [keyed[i] & 4294967295 for i in 0..shape.people], from, to }
+    r.block([keyed[i] & 4294967295 for i in 0..shape.people], from, to)
 }
 
 /// Tries one block of the shape `at`. With `balance`, somebody with the highest count must get a

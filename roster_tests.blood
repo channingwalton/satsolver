@@ -17,14 +17,46 @@ fn with_shifts(kinds: u64) -> Option<Roster> {
     parsed(text)
 }
 
-test "a shift must end after its start and before the rest of the day after next" {
+test "a shift must end after its start" {
     assert !parses("roster 1 7\nshift A 420 100\n")
     assert !parses("roster 1 7\nshift A 420 420\n")
     assert !parses("roster 1 7\nshift A 420 18446744073709551615\n")
-    // Two days, plus the earliest start at 04:00, minus 11 hours, is minute 2460.
-    assert parses("roster 1 7\nshift duty 1080 2460\nshift dawn 240 720\n")
-    assert !parses("roster 1 7\nshift duty 1080 2461\nshift dawn 240 720\n")
-    assert !parses("roster 1 7\nshift long 1380 2400\nshift early 0 240\ncover 0 0 1\ncover 2 1 1\n")
+    assert parses("roster 1 7\nshift A 420 999999999\n")
+}
+
+/// Reports whether this roster has a solution, and checks the solution.
+fn solvable(text: str) -> bool {
+    let .Some(r) = parsed(text) else {
+        assert false
+        return false
+    }
+    let s = r.solver(Limits {})
+    if s.solve(std.u64.MAX) != Status.Sat {
+        return false
+    }
+    assert r.accepts(r.plan(s), Limits {})
+    true
+}
+
+test "a long shift affects each day that it reaches" {
+    // 11 hours of rest, two days after the shift: minute 2460 plus 660 is 04:00 on that day.
+    assert solvable("roster 1 7\nshift duty 1080 2460\nshift dawn 240 720\ncover 0 0 1\ncover 2 1 1\n")
+    assert !solvable("roster 1 7\nshift duty 1080 2461\nshift dawn 240 720\ncover 0 0 1\ncover 2 1 1\n")
+    // The same, four days after the shift.
+    assert solvable("roster 1 14\nshift duty 1080 5340\nshift dawn 240 300\ncover 0 0 1\ncover 4 1 1\n")
+    assert !solvable("roster 1 14\nshift duty 1080 5341\nshift dawn 240 300\ncover 0 0 1\ncover 4 1 1\n")
+    // The free Sunday starts at midnight, or at 02:00. With two people, one of them can be free.
+    assert solvable("roster 1 7\nshift short 900 960\nshift long 900 2880\ncover 0 0 1\ncover 1 0 1\ncover 2 0 1\ncover 3 0 1\ncover 4 1 1\n")
+    for (people, good) in [(1u64, false), (2u64, true)] {
+        assert solvable("roster ${people} 7\nshift short 900 960\nshift long 900 3000\ncover 0 0 1\ncover 1 0 1\ncover 2 0 1\ncover 3 0 1\ncover 4 1 1\n") == good
+    }
+}
+
+test "the last shift can end after the roster" {
+    assert solvable("roster 1 7\nshift long 900 2880\ncover 6 0 1\n")
+    assert solvable("roster 1 7\nshift long 900 3600\ncover 6 0 1\n")
+    // This shift takes the free days that the weekly rest needs.
+    assert !solvable("roster 1 7\nshift early 420 480\nshift long 900 3000\ncover 0 0 1\ncover 1 0 1\ncover 2 0 1\ncover 3 0 1\ncover 4 0 1\ncover 5 1 1\n")
 }
 
 test "missing cover lines mean that nobody works" {
@@ -147,6 +179,26 @@ test "a formula has one header first, and at least the declared clauses" {
     assert !cnf_parses("p cnf 1 2\n1 0\n")
     assert !cnf_parses("p cnf 3 1\n3 0\np cnf 1 1\n")
     assert !cnf_parses("3 0\np cnf 1 1\n")
+}
+
+test "a formula header has two whole numbers and nothing else" {
+    for bad in ["p", "p cnf", "p cnf 3", "p cnf 3\n1 0\n", "p cnf 1 x\n1 0\n", "p cnf 1x 1\n1 0\n", "p foo 1 1\n1 0\n", "pcnf 1 1\n1 0\n", "p cnf1 1\n1 0\n", "p cnf 1 1 1\n1 0\n", "p cnf 1 -1\n1 0\n", "p cnf 1 00000000002\n1 0\n", "p cnf 9999999999 0\n"] {
+        assert !cnf_parses(bad)
+    }
+    assert cnf_parses("p  cnf\t1  1 \r\n1 0\r\n")
+    assert cnf_parses("p cnf 0 0")
+    // The header is optional.
+    assert cnf_parses("1 0\n")
+}
+
+test "a roster has one header, before all other lines" {
+    assert parses("\nroster 1 7\n")
+    assert !parses("")
+    assert !parses("shift day 480 960\nroster 1 7\n")
+    assert !parses("roster 1 7\nroster 1 7\n")
+    // A second size made a preference invalid, or gave it to a different person.
+    assert !parses("roster 1 7\nshift day 480 960\npref 0 0 off\nroster 2 7\n")
+    assert !parses("roster 2 7\nshift day 480 960\npref 1 0 want 0\nroster 7 2\ncover 1 0 1\n")
 }
 
 test "a weekly rest counts in one fortnight only" {
