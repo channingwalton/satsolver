@@ -1,4 +1,4 @@
-"""Compares ./satsolver with CP-SAT on yes/no questions about rosters, one process at a time.
+"""Compares the roster program with CP-SAT on yes/no questions about rosters, one process at a time.
 
 Usage: roster_compare.py FILE... [--time-limit S] [--workers N] [--repeat R] [--questions Q ...]
                          [--json OUT]
@@ -57,7 +57,7 @@ def run_cpsat(inst, limits, a, seed):
 
 
 def run_ours(path, inst, limits, a):
-    args = [a.binary, "roster", str(path)]
+    args = [a.binary, str(path)]
     for name, limit in zip(("--worst", "--total"), limits):
         args += [] if limit is None else [name, str(limit)]
     try:
@@ -85,7 +85,7 @@ def main():
     ap.add_argument("--time-limit", type=float, default=60)
     ap.add_argument("--workers", type=int, default=1, help="0 uses all cores")
     ap.add_argument("--repeat", type=int, default=3)
-    ap.add_argument("--binary", default="./satsolver")
+    ap.add_argument("--binary", default="build/roster")
     ap.add_argument("--questions", nargs="+", default=QUESTIONS, choices=QUESTIONS)
     ap.add_argument("--json", type=Path)
     a = ap.parse_args()

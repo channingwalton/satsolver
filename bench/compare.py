@@ -1,4 +1,4 @@
-"""Compares ./satsolver with OR-Tools CP-SAT on DIMACS files, one process at a time.
+"""Compares the solver with OR-Tools CP-SAT on DIMACS files, one process at a time.
 
 Usage: compare.py [--time-limit S] [--workers N] [--repeat R] [--baseline JSON] [--json OUT] FILE...
 
@@ -77,7 +77,7 @@ def main():
     ap.add_argument("--time-limit", type=float, default=60)
     ap.add_argument("--workers", type=int, default=1, help="0 lets CP-SAT choose")
     ap.add_argument("--repeat", type=int, default=1)
-    ap.add_argument("--binary", default="./satsolver")
+    ap.add_argument("--binary", default="build/satsolver")
     ap.add_argument("--baseline", help="JSON of an earlier run: reuse its CP-SAT results")
     ap.add_argument("--json")
     a = ap.parse_args()

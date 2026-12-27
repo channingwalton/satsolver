@@ -1,4 +1,15 @@
-namespace satsolver
+namespace roster
+
+@derive(Copy)
+struct Rng { x: u64 }
+
+@overflow(wrap)
+fn Rng.below(mut r: Rng, n: u64) -> u64 {
+    r.x = r.x ^ (r.x << 13)
+    r.x = r.x ^ (r.x >> 7)
+    r.x = r.x ^ (r.x << 17)
+    (r.x >> 11) % n
+}
 
 /// A random roster for 6 people that has a solution: the cover comes from a valid plan.
 fn random_roster(mut r: Rng, days: u64) -> Roster {
@@ -63,12 +74,12 @@ fn obeys(r: Roster, plan: Vec<u8>) -> bool {
             s.add_clause([r.lit(b, p, d, plan[p * r.days + d].to_u64())])
         }
     }
-    s.solve(std.u64.MAX) == Status.Sat
+    s.solve(std.u64.MAX) == satsolver.Status.Sat
 }
 
 fn possible(r: Roster, limits: Limits) -> bool {
     let s = r.solver(limits)
-    s.solve(std.u64.MAX) == Status.Sat
+    s.solve(std.u64.MAX) == satsolver.Status.Sat
 }
 
 test "improvement keeps the roster valid and the counts correct" {
@@ -77,7 +88,7 @@ test "improvement keeps the roster valid and the counts correct" {
         let days = 7 * (1 + round % 4)
         let x = if round < 24 { random_roster(mut r, days) } else { random_long_roster(mut r, days) }
         let s = x.solver(Limits {})
-        assert s.solve(std.u64.MAX) == Status.Sat
+        assert s.solve(std.u64.MAX) == satsolver.Status.Sat
         let m = Improver.new(x, x.plan(s), round + 1)
         let score = m.score()
         for k in 0..150u64 {
@@ -97,7 +108,7 @@ test "improvement reaches the proven optimum of small rosters" {
     for round in 0..8u64 {
         let x = random_roster(mut r, 7)
         let s = x.solver(Limits {})
-        assert s.solve(std.u64.MAX) == Status.Sat
+        assert s.solve(std.u64.MAX) == satsolver.Status.Sat
         let m = Improver.new(x, x.plan(s), round + 1)
         for k in 0..600u64 {
             let _ = m.round(x, k % m.shapes.len(), k % 3 == 0, k % 5, 1000)

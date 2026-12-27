@@ -1,4 +1,4 @@
-"""Records the results of `satsolver roster --minimise`, one process at a time.
+"""Records the results of `roster --minimise`, one process at a time.
 
 Usage: roster_minimise.py FILE... [--time-limit S] [--seeds N ...] [--binary PATH] [--json OUT]
 
@@ -16,7 +16,7 @@ import roster
 
 
 def run(path, inst, limit, seed, binary):
-    p = subprocess.run([binary, "roster", str(path), "--minimise", str(limit), "--seed", str(seed)],
+    p = subprocess.run([binary, str(path), "--minimise", str(limit), "--seed", str(seed)],
                        capture_output=True, text=True, timeout=limit * 2 + 60)
     if p.returncode != 10:
         raise SystemExit(f"{path}: exit {p.returncode}: {p.stdout[-500:]}{p.stderr[-2000:]}")
@@ -37,7 +37,7 @@ def main():
     ap.add_argument("files", nargs="+", type=Path)
     ap.add_argument("--time-limit", type=int, default=60)
     ap.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3])
-    ap.add_argument("--binary", default="./satsolver")
+    ap.add_argument("--binary", default="build/roster")
     ap.add_argument("--json", type=Path)
     a = ap.parse_args()
     rows = []

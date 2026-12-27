@@ -1,5 +1,5 @@
 // Staff rosters: the file format and the rules of `bench/roster.py`, as clauses and counts.
-namespace satsolver
+namespace roster
 
 const DAY: u64 = 1440
 const DAILY_REST: u64 = 660
@@ -336,11 +336,11 @@ fn Roster.broken(r: Roster, b: Block, i: u64) -> Vec<u32> {
 
 /// Builds the search for the rosters that obey the rules and agree with `plan` outside the block.
 /// `plan` has one shift for each cell, at `person * days + day`. The whole roster ignores `plan`.
-fn Roster.block_solver(r: Roster, b: Block, plan: Vec<u8>) -> Solver {
+fn Roster.block_solver(r: Roster, b: Block, plan: Vec<u8>) -> satsolver.Solver {
     let kinds = r.shifts.len()
     let n = b.people.len()
     let nvars = n * (b.to - b.from + b.tail) * (kinds + 2)
-    let s = Solver.new(nvars)
+    let s = satsolver.Solver.new(nvars)
     // Most people do not work most shifts, so "no" is the better first guess.
     for v in 0..nvars {
         s.prefer((v * 2).to_u32() + (if v % (kinds + 2) < kinds { 1u32 } else { 0u32 }))
@@ -375,7 +375,7 @@ fn Roster.block_solver(r: Roster, b: Block, plan: Vec<u8>) -> Solver {
 }
 
 /// The rules for person `i` of the block.
-fn Roster.add_person(r: Roster, mut s: Solver, b: Block, i: u64, plan: Vec<u8>) {
+fn Roster.add_person(r: Roster, mut s: satsolver.Solver, b: Block, i: u64, plan: Vec<u8>) {
     let kinds = r.shifts.len()
     let base = b.people[i] * r.days
     let reach = std.num.min(r.reach(), r.days)
@@ -454,7 +454,7 @@ fn Roster.add_person(r: Roster, mut s: Solver, b: Block, i: u64, plan: Vec<u8>) 
 }
 
 /// At most 48 hours a week on average, in each period of 17 weeks.
-fn Roster.add_hours(r: Roster, mut s: Solver, b: Block, i: u64, plan: Vec<u8>) {
+fn Roster.add_hours(r: Roster, mut s: satsolver.Solver, b: Block, i: u64, plan: Vec<u8>) {
     let base = b.people[i] * r.days
     // The minutes of the fixed days before each day.
     let fixed: Vec<u64> = [0u64]
@@ -490,7 +490,7 @@ fn Roster.add_hours(r: Roster, mut s: Solver, b: Block, i: u64, plan: Vec<u8>) {
 }
 
 /// Builds the search for a roster that obeys the rules and the limits.
-pub fn Roster.solver(r: Roster, limits: Limits) -> Solver {
+pub fn Roster.solver(r: Roster, limits: Limits) -> satsolver.Solver {
     let b = r.whole()
     let s = r.block_solver(b, [])
     let all: Vec<u32> = []
@@ -510,7 +510,7 @@ pub fn Roster.solver(r: Roster, limits: Limits) -> Solver {
 }
 
 /// Copies the block from the assignment that the search found into `plan`.
-fn Roster.store(r: Roster, s: Solver, b: Block, mut plan: Vec<u8>) {
+fn Roster.store(r: Roster, s: satsolver.Solver, b: Block, mut plan: Vec<u8>) {
     for i in 0..b.people.len() {
         for d in b.from..b.to {
             for k in 0..r.shifts.len() + 1 {
@@ -523,7 +523,7 @@ fn Roster.store(r: Roster, s: Solver, b: Block, mut plan: Vec<u8>) {
 }
 
 /// The plan of a finished search for the whole roster.
-pub fn Roster.plan(r: Roster, s: Solver) -> Vec<u8> {
+pub fn Roster.plan(r: Roster, s: satsolver.Solver) -> Vec<u8> {
     let plan: Vec<u8> = Vec.filled(r.people * r.days, r.shifts.len().to_u8())
     r.store(s, r.whole(), mut plan)
     plan

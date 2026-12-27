@@ -1,0 +1,25 @@
+namespace satsolver
+
+fn cnf_parses(text: str) -> bool {
+    let f: Option<Cnf> = try parse_dimacs(std.bytes.of_str(text).view_of())
+    f.is_some()
+}
+
+test "a formula has one header first, and at least the declared clauses" {
+    assert cnf_parses("p cnf 2 2\n1 0\n-2 0\n")
+    assert cnf_parses("c comment\np cnf 1 1\n1 0\n%\n0\n")
+    assert cnf_parses("p cnf 1 1\n3 0\n1 0\n")
+    assert !cnf_parses("p cnf 1 2\n1 0\n")
+    assert !cnf_parses("p cnf 3 1\n3 0\np cnf 1 1\n")
+    assert !cnf_parses("3 0\np cnf 1 1\n")
+}
+
+test "a formula header has two whole numbers and nothing else" {
+    for bad in ["p", "p cnf", "p cnf 3", "p cnf 3\n1 0\n", "p cnf 1 x\n1 0\n", "p cnf 1x 1\n1 0\n", "p foo 1 1\n1 0\n", "pcnf 1 1\n1 0\n", "p cnf1 1\n1 0\n", "p cnf 1 1 1\n1 0\n", "p cnf 1 -1\n1 0\n", "p cnf 1 00000000002\n1 0\n", "p cnf 9999999999 0\n"] {
+        assert !cnf_parses(bad)
+    }
+    assert cnf_parses("p  cnf\t1  1 \r\n1 0\r\n")
+    assert cnf_parses("p cnf 0 0")
+    // The header is optional.
+    assert cnf_parses("1 0\n")
+}

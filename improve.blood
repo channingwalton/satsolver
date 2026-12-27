@@ -1,7 +1,7 @@
 // Large neighbourhood search: frees a small block of a valid roster, keeps the rest, and asks the
 // search engine for a better block. The objective is the highest personal count of broken
 // preferences, then the total count.
-namespace satsolver
+namespace roster
 
 @derive(Copy)
 struct Dice { x: u64 }
@@ -128,7 +128,7 @@ fn Improver.round(mut m: Improver, r: Roster, at: u64, balance: bool, extra: u64
     }
     s.add_at_most_count(all, if balance { inside + extra } else { inside - 1 })
     let found = false
-    while s.solve(s.stats.conflicts + conflicts) == Status.Sat {
+    while s.solve(s.stats.conflicts + conflicts) == satsolver.Status.Sat {
         found = true
         r.store(s, b, mut m.plan)
         let now: u64 = 0

@@ -1,4 +1,4 @@
-namespace satsolver
+namespace roster
 
 fn parsed(text: str) -> Option<Roster> {
     let r: Option<Roster> = try parse_roster(text)
@@ -31,7 +31,7 @@ fn solvable(text: str) -> bool {
         return false
     }
     let s = r.solver(Limits {})
-    if s.solve(std.u64.MAX) != Status.Sat {
+    if s.solve(std.u64.MAX) != satsolver.Status.Sat {
         return false
     }
     assert r.accepts(r.plan(s), Limits {})
@@ -65,7 +65,7 @@ test "missing cover lines mean that nobody works" {
         return
     }
     let s = r.solver(Limits {})
-    assert s.solve(std.u64.MAX) == Status.Sat
+    assert s.solve(std.u64.MAX) == satsolver.Status.Sat
     let plan = r.plan(s)
     assert r.accepts(plan, Limits {})
     for k in plan {
@@ -80,7 +80,7 @@ test "a roster has at most 255 shifts, and a day off stays a day off" {
         return
     }
     let s = r.solver(Limits {})
-    assert s.solve(std.u64.MAX) == Status.Sat
+    assert s.solve(std.u64.MAX) == satsolver.Status.Sat
     for k in r.plan(s) {
         assert k == 255
     }
@@ -139,7 +139,7 @@ test "improvement keeps the limit on the total" {
     }
     for limited in [true, false] {
         let s = r.solver(Limits { total: .Some(2) })
-        assert s.solve(std.u64.MAX) == Status.Sat
+        assert s.solve(std.u64.MAX) == satsolver.Status.Sat
         let m = Improver.new(r, r.plan(s), 1)
         if limited {
             m.most_total = 2
@@ -154,41 +154,17 @@ test "improvement keeps the limit on the total" {
 }
 
 test "roster options need a known name and a number" {
-    let .Some(o) = parse_options(["roster", "f", "--total", "0", "--seed", "7"]) else {
+    let .Some(o) = parse_options(["f", "--total", "0", "--seed", "7"]) else {
         assert false
         return
     }
     assert o.limits.total == .Some(0) && o.limits.worst.is_none() && o.seed == 7
-    assert parse_options(["roster", "f"]).is_some()
-    assert parse_options(["roster", "f", "--total"]).is_none()
-    assert parse_options(["roster", "f", "--total", "x"]).is_none()
-    assert parse_options(["roster", "f", "--other", "1"]).is_none()
-    assert parse_options(["roster", "f", "--minimise", "99999999999"]).is_none()
-    assert parse_options(["roster", "f", "--seed", "99999999999"]).is_none()
-}
-
-fn cnf_parses(text: str) -> bool {
-    let f: Option<Cnf> = try parse_dimacs(std.bytes.of_str(text).view_of())
-    f.is_some()
-}
-
-test "a formula has one header first, and at least the declared clauses" {
-    assert cnf_parses("p cnf 2 2\n1 0\n-2 0\n")
-    assert cnf_parses("c comment\np cnf 1 1\n1 0\n%\n0\n")
-    assert cnf_parses("p cnf 1 1\n3 0\n1 0\n")
-    assert !cnf_parses("p cnf 1 2\n1 0\n")
-    assert !cnf_parses("p cnf 3 1\n3 0\np cnf 1 1\n")
-    assert !cnf_parses("3 0\np cnf 1 1\n")
-}
-
-test "a formula header has two whole numbers and nothing else" {
-    for bad in ["p", "p cnf", "p cnf 3", "p cnf 3\n1 0\n", "p cnf 1 x\n1 0\n", "p cnf 1x 1\n1 0\n", "p foo 1 1\n1 0\n", "pcnf 1 1\n1 0\n", "p cnf1 1\n1 0\n", "p cnf 1 1 1\n1 0\n", "p cnf 1 -1\n1 0\n", "p cnf 1 00000000002\n1 0\n", "p cnf 9999999999 0\n"] {
-        assert !cnf_parses(bad)
-    }
-    assert cnf_parses("p  cnf\t1  1 \r\n1 0\r\n")
-    assert cnf_parses("p cnf 0 0")
-    // The header is optional.
-    assert cnf_parses("1 0\n")
+    assert parse_options(["f"]).is_some()
+    assert parse_options(["f", "--total"]).is_none()
+    assert parse_options(["f", "--total", "x"]).is_none()
+    assert parse_options(["f", "--other", "1"]).is_none()
+    assert parse_options(["f", "--minimise", "99999999999"]).is_none()
+    assert parse_options(["f", "--seed", "99999999999"]).is_none()
 }
 
 test "a roster has one header, before all other lines" {
@@ -242,6 +218,60 @@ test "a weekly rest is inside the week" {
         }
         assert r.accepts([0u8, 0, 0, 0, 0, 0, 1], Limits {}) == good
         let s = r.solver(Limits {})
-        assert (s.solve(std.u64.MAX) == Status.Sat) == good
+        assert (s.solve(std.u64.MAX) == satsolver.Status.Sat) == good
     }
+}
+
+const SMALL_ROSTER: str = "roster 2 7\nshift late 840 1320\nshift early 420 900\ncover 0 0 1\ncover 1 1 1\npref 0 0 want 0\npref 1 1 off\n"
+
+test "a small roster obeys the rest rule and the limits" {
+    // One person works late on day 0. The other must work early on day 1, which breaks a wish.
+    let r = parse_roster(SMALL_ROSTER)?
+    let s = r.solver(Limits { total: .Some(1) })
+    assert s.solve(std.u64.MAX) == satsolver.Status.Sat
+    assert r.render(r.plan(s)).to_str()?.lines().len() == 2
+    let t = r.solver(Limits { total: .Some(0) })
+    assert t.solve(std.u64.MAX) == satsolver.Status.Unsat
+}
+
+test "the roster parser rejects bad text" {
+    for text in ["roster 2", "roster 1 1\nshift a 0 480\ncover 0 1 1\n", "roster 1 1\nshift a 0 480\ncover 0 0 1\npref 0 0 wish\n", "roster 1 x\n"] {
+        let r: Option<Roster> = try parse_roster(text)
+        assert r.is_none()
+    }
+}
+
+test "a roster search can stop and continue" {
+    let r = Rng { x: 5150 }
+    let stops: u64 = 0
+    for _round in 0..20u64 {
+        let x = random_roster(mut r, 7)
+        for most in 0..10u64 {
+            let whole = x.solver(Limits { total: .Some(most) })
+            let expected = whole.solve(std.u64.MAX)
+            let s = x.solver(Limits { total: .Some(most) })
+            let limit: u64 = 3
+            let status = s.solve(limit)
+            while status == satsolver.Status.Unknown {
+                stops += 1
+                assert s.stats.conflicts == limit
+                limit = if limit < 60 { limit + 3 } else { std.u64.MAX }
+                status = s.solve(limit)
+            }
+            assert status == expected
+            assert status != satsolver.Status.Sat || x.accepts(x.plan(s), Limits { total: .Some(most) })
+        }
+    }
+    assert stops > 20
+}
+
+test "the weekly rest rule is stricter than the final check" {
+    // 40 hours between late shifts are enough, but the unused early shift makes the search refuse them.
+    let .Some(r) = parsed("roster 1 7\nshift late 840 1320\nshift early 420 900\ncover 0 0 1\ncover 1 0 1\ncover 3 0 1\ncover 4 0 1\ncover 5 0 1\ncover 6 0 1\n") else {
+        assert false
+        return
+    }
+    assert r.accepts([0u8, 0, 2, 0, 0, 0, 0], Limits {})
+    let s = r.solver(Limits {})
+    assert s.solve(std.u64.MAX) == satsolver.Status.Unsat
 }
