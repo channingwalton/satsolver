@@ -1401,8 +1401,10 @@ fn Solver.mark_clause(mut s: Solver, c: u32) {
 
 // ---- Search ----
 
-/// Searches until there is an answer, or until `max_conflicts` conflicts.
+/// Searches until there is an answer, or until the solver has had `max_conflicts` conflicts in all
+/// its calls. A later call continues with the learned clauses, from level zero.
 pub fn Solver.solve(mut s: Solver, max_conflicts: u64) -> Status {
+    s.backtrack(0)
     if !s.ok || s.propagate() != NONE {
         s.ok = false
         return .Unsat
@@ -1412,6 +1414,10 @@ pub fn Solver.solve(mut s: Solver, max_conflicts: u64) -> Status {
         s.walk(std.num.clamp(s.arena.len() * 5, 200000u64, 10000000u64))
     }
     while true {
+        // This is before the propagation, because each conflict that it finds must be analysed.
+        if s.stats.conflicts >= max_conflicts {
+            return .Unknown
+        }
         let confl = s.propagate()
         if confl != NONE {
             if s.lim.len() == 0 {
@@ -1420,9 +1426,6 @@ pub fn Solver.solve(mut s: Solver, max_conflicts: u64) -> Status {
             }
             s.on_conflict(confl)
             continue
-        }
-        if s.stats.conflicts >= max_conflicts {
-            return .Unknown
         }
         s.maybe_restart()
         s.maybe_switch_mode()

@@ -156,3 +156,48 @@ test "the roster parser rejects bad text" {
         assert r.is_none()
     }
 }
+
+test "weights can sum to more than 32 bits" {
+    let s = Solver.new(2)
+    s.add_at_most([0u32, 2], [3000000000u32, 3000000000u32], 4000000000u32)
+    s.add_clause([1u32, 2])
+    assert s.solve(std.u64.MAX) == Status.Sat
+    s.backtrack(0)
+    s.add_clause([0u32])
+    assert s.solve(std.u64.MAX) == Status.Unsat
+}
+
+test "a roster search can stop and continue" {
+    let r = Rng { x: 5150 }
+    let stops: u64 = 0
+    for _round in 0..20u64 {
+        let x = random_roster(mut r, 7)
+        for most in 0..10u64 {
+            let whole = x.solver(Limits { total: .Some(most) })
+            let expected = whole.solve(std.u64.MAX)
+            let s = x.solver(Limits { total: .Some(most) })
+            let limit: u64 = 3
+            let status = s.solve(limit)
+            while status == Status.Unknown {
+                stops += 1
+                assert s.stats.conflicts == limit
+                limit = if limit < 60 { limit + 3 } else { std.u64.MAX }
+                status = s.solve(limit)
+            }
+            assert status == expected
+            assert status != Status.Sat || x.accepts(x.plan(s), Limits { total: .Some(most) })
+        }
+    }
+    assert stops > 20
+}
+
+test "the weekly rest rule is stricter than the final check" {
+    // 40 hours between late shifts are enough, but the unused early shift makes the search refuse them.
+    let .Some(r) = parsed("roster 1 7\nshift late 840 1320\nshift early 420 900\ncover 0 0 1\ncover 1 0 1\ncover 3 0 1\ncover 4 0 1\ncover 5 0 1\ncover 6 0 1\n") else {
+        assert false
+        return
+    }
+    assert r.accepts([0u8, 0, 2, 0, 0, 0, 0], Limits {})
+    let s = r.solver(Limits {})
+    assert s.solve(std.u64.MAX) == Status.Unsat
+}

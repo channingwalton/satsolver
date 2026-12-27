@@ -21,7 +21,7 @@ pub struct Linear {
     starts: Vec<u64> = [0u64]
     bounds: Vec<u32> = []
     // The total weight of the true literals in `trail[..head]`.
-    sums: Vec<u32> = []
+    sums: Vec<u64> = []
     uses: Vec<Vec<LinearUse>> = []
     head: u64 = 0
     // The trail position of each variable that is counted, or that a constraint assigned.
@@ -127,9 +127,9 @@ fn Solver.propagate_linear(mut s: Solver) -> u32 {
         for k in 0..n {
             let u = s.linear.uses[l.to_u64()][k]
             let i = u.id.to_u64()
-            let sum = s.linear.sums[i] + u.weight
+            let sum = s.linear.sums[i] + u.weight.to_u64()
             s.linear.sums[i] = sum
-            let bound = s.linear.bounds[i]
+            let bound = s.linear.bounds[i].to_u64()
             if confl != NONE {
                 continue
             }
@@ -140,7 +140,7 @@ fn Solver.propagate_linear(mut s: Solver) -> u32 {
             let room = bound - sum
             let t = s.linear.starts[i]
             let end = s.linear.starts[i + 1]
-            while t < end && s.linear.weights[t] > room {
+            while t < end && s.linear.weights[t].to_u64() > room {
                 let q = s.linear.lits[t]
                 if s.vals[q.to_u64()] == 0 {
                     s.linear.pos[(q >> 1).to_u64()] = s.trail.len().to_u32()
@@ -162,7 +162,7 @@ fn Solver.uncount(mut s: Solver, keep: u64) {
         if i < s.linear.head {
             for k in 0..s.linear.uses[l.to_u64()].len() {
                 let u = s.linear.uses[l.to_u64()][k]
-                s.linear.sums[u.id.to_u64()] -= u.weight
+                s.linear.sums[u.id.to_u64()] -= u.weight.to_u64()
             }
         }
     }

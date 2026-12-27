@@ -131,3 +131,47 @@ test "parser rejects bad text" {
     assert (try parse_dimacs(std.bytes.of_str("p cnf 1 1\n1x 0\n"))).is_err()
     assert (try parse_dimacs(std.bytes.of_str("p cnf 1 1\n1\n"))).is_err()
 }
+
+test "a solver can continue after an answer" {
+    let s = Solver.new(2)
+    s.add_clause([0u32, 2])
+    assert s.solve(std.u64.MAX) == Status.Sat
+    assert s.solve(std.u64.MAX) == Status.Sat
+    s.backtrack(0)
+    s.add_clause([1u32])
+    s.add_clause([3u32])
+    assert s.solve(std.u64.MAX) == Status.Unsat
+}
+
+test "a solver stops at the conflict limit and can continue" {
+    let f = pigeonhole(7)
+    for step in [1u64, 2, 7, 50] {
+        let s = Solver.new(f.nvars)
+        for i in 0..f.len() {
+            s.add_clause(f.clause(i))
+        }
+        let limit = step
+        while s.solve(limit) == Status.Unknown {
+            assert s.stats.conflicts == limit
+            limit = if limit < 200 { limit + step } else { std.u64.MAX }
+        }
+        assert !s.ok
+    }
+    let r = Rng { x: 31337 }
+    for _round in 0..300u64 {
+        let g = random_cnf(mut r, 10, 42, 3, 3)
+        let s = Solver.new(g.nvars)
+        for i in 0..g.len() {
+            s.add_clause(g.clause(i))
+        }
+        let limit: u64 = 1
+        let status = s.solve(limit)
+        while status == Status.Unknown {
+            assert s.stats.conflicts == limit
+            limit += 1
+            status = s.solve(limit)
+        }
+        assert (status == Status.Sat) == brute_force(g)
+        assert status != Status.Sat || g.satisfied_by(s.model())
+    }
+}

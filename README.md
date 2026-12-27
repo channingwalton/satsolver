@@ -114,6 +114,11 @@ solver follow [below](#minimisation). `bench/roster.py` writes invented rosters 
 [Working Time Regulations 1998](https://www.legislation.gov.uk/uksi/1998/1833/contents). The file
 gives the rules, the format and the simplifications.
 
+Both solvers use a weekly rest rule that is slightly stricter than the regulations. After a shift that
+ends late, a day off counts as weekly rest only if the earliest shift of the next day would also leave
+enough rest, even when the person starts later. "Optimal", "proven" and "impossible" below are for this
+stricter rule.
+
 The objective is the highest personal count of broken preferences, then the total. Each cell gives
 the results for seeds 1, 2 and 3 as `highest/total`. "Optimal" means that CP-SAT proved the result,
 in the time shown.
@@ -190,7 +195,11 @@ hours a week leaves room below the limit of 48. `bench/roster_minimise.py` repea
 
 - It accepts CNF formulas and staff rosters only. It has no general integer variables,
   objectives or global constraints, so it does not replace CP-SAT for other scheduling problems.
-- It uses one thread. Only `--minimise` has a time limit, and it starts after the first valid roster.
+- It uses one thread. Only `--minimise` has a time limit. The time starts before the solver builds its
+  model, but the search for the first valid roster has no limit. The solver looks at the time only
+  between improvement steps, so it can stop a little late.
+- For a roster, `UNSATISFIABLE` means that no roster obeys the stricter weekly rest rule
+  [above](#staff-rosters). A roster that obeys the regulations can still exist.
 - It does not prove that a roster is optimal.
 - A roster can have at most 255 shift types. Each shift must end at least 11 hours before the earliest
   shift start two days later.
