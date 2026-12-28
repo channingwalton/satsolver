@@ -104,6 +104,102 @@ class Checker(unittest.TestCase):
         self.assertIn("in the 119 days from day 28", message)
 
 
+# Shift types for the doctors' rules, by letter. N and K are nights, T ends at 01:00, M has exactly 10
+# hours, S has 9.5 hours, X has exactly 13 hours and Y has one minute more.
+DOCTOR_SHIFTS = {"E": (420, 900), "L": (840, 1320), "T": (1020, 1500), "D": (420, 1170), "N": (1170, 1890),
+                 "K": (1320, 1860), "M": (540, 1140), "S": (480, 1050), "A": (300, 780), "B": (299, 780),
+                 "X": (480, 1260), "Y": (480, 1261)}
+# A row for one doctor, the number of weeks, "1 weekend in N", and the text of the error, if there is one.
+DOCTOR_ROWS = [
+    ("X", 1, 3, None), ("Y", 1, 3, "a shift of 781 minutes"),
+    ("DDD-D", 2, 3, None), ("DDDD-N", 2, 3, None), ("DDDD-E", 2, 3, "after four long shifts"),
+    ("DDDDD", 2, 3, "after four long shifts"), ("MMMMM", 2, 3, None),
+    ("KKKK", 2, 3, None), ("KKKKK", 2, 3, "5 consecutive night shifts"),
+    ("K--A", 2, 3, None), ("K--B", 2, 3, "2759 minutes of rest after a night shift"),
+    ("K-K", 2, 3, "after a night shift"), ("T-E", 2, 3, None),
+    ("DDD-DDS", 2, 3, None), ("DDD-DDM", 2, 3, "4350 minutes of work in the 168 hours"),
+    ("EEEEEEE--E", 2, 3, None), ("EEEEEEE-E", 2, 3, "after seven days"),
+    ("EEEEEEEE", 2, 3, "work on 8 consecutive days"), ("EEKKKK--E", 2, 3, None),
+    ("EEKKKK--A", 2, 3, "after seven days"), ("EEEKKKK", 2, 3, "work on 8 consecutive days"),
+    ("-------EEEKKKK", 2, 2, "work on 8 consecutive days"),
+    ("-----E-------E", 4, 3, "work on 2 of 4 weekends"), ("-----E-------E", 4, 2, None),
+    ("-----E-------E", 6, 3, None), ("-----E-----T", 3, 3, "work on 2 of 3 weekends"),
+    ("-----E-----L", 3, 3, None), ("-----EE", 1, 3, None),
+    (("MMMMM--" * 17) + ("MMMM---" * 9), 26, 3, None),
+]
+
+
+def doctor(text, weeks, weekends):
+    """A roster of one doctor whose cover is exactly the row `text`, and its plan."""
+    shifts = [roster.Shift(name, a, b) for name, (a, b) in DOCTOR_SHIFTS.items()]
+    row = [None if c == "-" else list(DOCTOR_SHIFTS).index(c) for c in text.ljust(7 * weeks, "-")]
+    cover = {(d, s): 1 for d, s in enumerate(row) if s is not None}
+    return roster.Instance(1, 7 * weeks, shifts, cover, staff="resident-doctor", weekends=weekends), [row]
+
+
+class Doctors(unittest.TestCase):
+    def test_each_rule_at_its_limit(self):
+        for text, weeks, weekends, message in DOCTOR_ROWS:
+            with self.subTest(text=text, weekends=weekends):
+                found = roster.check(*doctor(text, weeks, weekends))
+                if message is None:
+                    self.assertEqual(found, [])
+                else:
+                    self.assertIn(message, " ".join(found))
+
+    def test_file_round_trip(self):
+        inst = roster.generate(10, 3, 8, 1, "resident-doctor", 3)
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "r"
+            roster.write(inst, path)
+            self.assertEqual(roster.read(path), inst)
+            for rules in ("rules nurse 2", "rules resident-doctor", "rules resident-doctor 4",
+                          "rules resident-doctor 2\nrules resident-doctor 2"):
+                path.write_text(f"roster 1 7\n{rules}\n")
+                with self.assertRaises(ValueError):
+                    roster.read(path)
+
+
+def one_person(staff, text, agreed=()):
+    shifts = [roster.Shift(name, a, b) for name, (a, b) in DOCTOR_SHIFTS.items()]
+    row = [None if c == "-" else list(DOCTOR_SHIFTS).index(c) for c in text]
+    cover = {(d, s): 1 for d, s in enumerate(row) if s is not None}
+    return roster.Instance(1, len(row), shifts, cover, staff=staff, agreed=set(agreed)), [row]
+
+
+# E ends at 15:00 and starts at 07:00, and L is from 14:00 to 22:00. Two rests in one break need 70 hours.
+NURSE_ROWS = [("EEEEE--EEEEE--", True), ("ELLLL-LLLLLLLL", False), ("EEEEEE--EEEEEE", False), ("EEEEE--LLLLLLL", True),
+              ("EEEEL--LLLLLLL", False), ("EEE-EEEE-EEEEE", True), ("EEEEE---EEEEEE", True)]
+
+
+class NursesAndConsultants(unittest.TestCase):
+    def test_nurse_rest(self):
+        for text, good in NURSE_ROWS:
+            with self.subTest(text=text):
+                self.assertEqual(not roster.check(*one_person("nurse", text)), good)
+        self.assertEqual(roster.check(*one_person(None, "EEEEEE--EEEEEE")), [])  # 64 hours
+
+    def test_consultant_agreement(self):
+        # M is from 09:00 to 19:00, D until 19:30, and A from 05:00. The last two rows have a weekend.
+        for text, good in (("MMMM---", True), ("D------", False), ("A------", False), ("-----M-", False), ("------M", False)):
+            with self.subTest(text=text):
+                self.assertEqual(not roster.check(*one_person("consultant", text)), good)
+                self.assertEqual(roster.check(*one_person("consultant", text, [0])), [])
+
+    def test_file_round_trip(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "r"
+            for staff in ("consultant", "nurse"):
+                inst = roster.generate(10, 2, 8, 1, staff)
+                self.assertEqual(len(inst.agreed), 8 if staff == "consultant" else 0)
+                roster.write(inst, path)
+                self.assertEqual(roster.read(path), inst)
+            for lines in ("agree 0", "rules nurse\nagree 0", "rules consultant\nagree 1", "rules nurse 2"):
+                path.write_text(f"roster 1 7\n{lines}\n")
+                with self.assertRaises(ValueError):
+                    roster.read(path)
+
+
 class Preferences(unittest.TestCase):
     def test_broken(self):
         for kind, worked, broken in (("off", None, 0), ("off", 1, 1), ("want", 1, 0), ("want", 2, 1),
@@ -120,6 +216,31 @@ class CpSat(unittest.TestCase):
         inst = roster.Instance(1, 7, [roster.Shift("a", start, end)], {(d, 0): 1 for d in range(working_days)},
                                [roster.Pref(0, 0, "off")])
         return roster_cpsat.run(inst, 10, 1, 1)["status"]
+
+    def test_doctors_model_agrees_with_the_checker(self):
+        import roster_cpsat
+        from ortools.sat.python import cp_model
+
+        for text, weeks, weekends, message in DOCTOR_ROWS:
+            with self.subTest(text=text, weekends=weekends):
+                inst, _ = doctor(text, weeks, weekends)
+                inst.prefs = [roster.Pref(0, 0, "off")]
+                status = cp_model.CpSolver().solve(roster_cpsat.build(inst, (None, None))[0])
+                self.assertEqual(status, cp_model.INFEASIBLE if message else cp_model.OPTIMAL)
+
+    def test_nurse_and_consultant_models(self):
+        import roster_cpsat
+
+        def possible(inst):
+            inst.prefs = [roster.Pref(0, 0, "off")]
+            return roster_cpsat.run(inst, 10, 1, 1)["status"] == "OPTIMAL"
+
+        for text, good in NURSE_ROWS:
+            # The model does not count a break of two rest days twice, even if it has 70 hours.
+            with self.subTest(text=text):
+                self.assertEqual(possible(one_person("nurse", text)[0]), good and text != "EEEEE--LLLLLLL")
+        self.assertFalse(possible(one_person("consultant", "D------")[0]))
+        self.assertTrue(possible(one_person("consultant", "D------", [0])[0]))
 
     def test_hours_are_exact(self):
         self.assertEqual(self.status(420, 900, 6), "OPTIMAL")  # 48 hours

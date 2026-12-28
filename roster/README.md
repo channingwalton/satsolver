@@ -25,8 +25,61 @@ it prints it.
 | File | Content |
 |---|---|
 | `roster.blood` | Roster files, and their rules as constraints |
+| `doctor.blood`, `consultant.blood`, `nurse.blood` | The rules for three groups of NHS staff |
 | `improve.blood` | Large neighbourhood search that improves a roster |
 | `main.blood` | Command line |
+
+## Rules
+
+Each roster obeys the
+[Working Time Regulations 1998](https://www.legislation.gov.uk/uksi/1998/1833/contents).
+One line in the file can add the rules for a group of NHS staff in England:
+
+| Line | Group | Source |
+|---|---|---|
+| `rules resident-doctor 3` | Resident doctors | [2016 terms and conditions, version 14](https://www.nhsemployers.org/system/files/2026-06/Doctors-dentists-in-training-2016-TCS-version-14-June-2026.pdf), Schedule 3 |
+| `rules consultant` | Consultants | [2003 terms and conditions, version 16](https://www.nhsemployers.org/system/files/2025-05/Terms-and-Conditions-Consultants-(England)-2003-Version-16-May-2025.pdf), Schedule 3 |
+| `rules nurse` | Nurses, and all other staff on Agenda for Change | [NHS terms and conditions handbook, version 63](https://www.nhsemployers.org/publications/tchandbook), section 27 |
+
+The rules apply to everybody in the file. A roster cannot mix groups. The file has no on-call periods,
+leave, opt-out from the 48 hours, or contracted hours. `roster/bench/roster.py` gives more detail, and its
+option `--staff` writes such rosters.
+
+### Resident doctors
+
+The number is the weekend limit: 3 permits work on 1 weekend in 3. Use 2 only for a rota that has the
+local approval of paragraph 17.
+
+| Paragraph | Rule |
+|---|---|
+| 7 | At most 48 hours a week on average, over 26 weeks |
+| 8 | At most 72 hours in any 168 hours |
+| 9 | At most 13 hours in a shift |
+| 10, 11 | At most 4 consecutive long shifts (more than 10 hours), then 48 hours of rest |
+| 12, 13 | At most 4 consecutive nights, and 46 hours of rest after one or more nights |
+| 14 | Work on at most 7 consecutive days, then 48 hours of rest |
+| 16 to 18 | Work on at most 1 weekend in 3, or 1 in 2 with approval |
+| 19 | 11 hours of rest between shifts |
+
+- There is no local agreement for a fifth long shift or an eighth day.
+- The weekend limit is an average over the roster, rounded down, but at least one weekend. Thus a roster
+  of 4 weeks permits 1 weekend with the limit of 1 in 3.
+- With `--weekends 3`, `roster.py` halves the daytime cover at weekends, because the usual cover needs 44%
+  of the people at each weekend.
+- These rosters are much harder to solve: see [the limits](#limits).
+
+### Consultants
+
+The contract adds one rule: non-emergency work before 07:00, after 19:00 or at a weekend needs the
+agreement of the consultant (paragraph 6). The line `agree PERSON` records it. All shifts count as
+non-emergency work.
+
+### Nurses
+
+Section 27 has the same limits as the regulations, except for the weekly rest (paragraph 27.19). Two weekly
+rests in one break need 70 hours, not 59. The search is slightly stricter: it counts a break with two rest
+days once, even if the break has 70 hours. The handbook does not count unpaid meal breaks as work, but this
+program counts the whole shift.
 
 ## Benchmarks
 
@@ -121,5 +174,9 @@ hours a week leaves room below the limit of 48. `roster/bench/roster_minimise.py
   between improvement steps, so it can stop a little late.
 - `UNSATISFIABLE` means that no roster obeys the stricter weekly rest rule [above](#benchmarks). A
   roster that obeys the regulations can still exist.
+- A long roster for resident doctors can take minutes, or have no answer. With `--weekends 2`, the first valid
+  roster took about 3 s for 4 weeks and 170 to 220 s for 26 weeks (seeds 1 to 3, six runs at the
+  same time). With `--weekends 3`, 26 weeks had no answer after 280 s, and one roster of three for 6 weeks
+  had no answer after 60 s. These rosters are possibly unsatisfiable.
 - It does not prove that a roster is optimal.
 - A roster can have at most 255 shift types.

@@ -1,0 +1,110 @@
+namespace roster
+
+/// A row of early (E, 07:00 to 15:00), late (L, 14:00 to 22:00), night (N, 22:00 to 07:00) and short
+/// (S, 08:00 to 13:00) shifts, with free days at the end, for one person.
+fn nurse_row(text: str, days: u64) -> Vec<u8> {
+    let row: Vec<u8> = []
+    for c in text.chars() {
+        row.push(if c == 'E' { 0u8 } else if c == 'L' { 1u8 } else if c == 'N' { 2u8 } else if c == 'S' { 3u8 } else { 4u8 })
+    }
+    while row.len() < days {
+        row.push(4)
+    }
+    move row
+}
+
+fn nurse_shifts() -> Vec<Shift> {
+    [Shift { start: 420, end: 900 }, Shift { start: 840, end: 1320 }, Shift { start: 1320, end: 1860 }, Shift { start: 480, end: 780 }]
+}
+
+fn nurse_can(text: str, rules: Rules) -> bool {
+    let row = nurse_row(text, text.len())
+    let r = one_person(row, nurse_shifts(), rules)
+    r.accepts(row, Limits {})
+}
+
+test "two rests of a nurse in one break need 70 hours" {
+    // The only break is from 15:00 on Friday to 07:00 on Monday: 64 hours.
+    assert nurse_can("SSSSE--ESSSSSS", .WorkingTime)
+    assert !nurse_can("SSSSE--ESSSSSS", .Nurse)
+    // From 15:00 to 14:00, the break has 71 hours.
+    assert nurse_can("SSSSE--LLLLLLL", .Nurse)
+    // From 22:00 to 14:00, it has 64 hours.
+    assert !nurse_can("SSSSL--LLLLLLL", .Nurse)
+    // Two separate breaks of 40 hours, and one of 88 hours.
+    assert nurse_can("SSE-ESSSSE-ESS", .Nurse)
+    assert nurse_can("SSSSE---ESSSSS", .Nurse)
+}
+
+test "the search never permits a rest that a nurse does not have" {
+    let r = Rng { x: 777 }
+    let good: u64 = 0
+    let only_law: u64 = 0
+    let refused: u64 = 0
+    for _round in 0..4000u64 {
+        let days = 7 * (1 + r.below(6))
+        let row: Vec<u8> = []
+        while row.len() < days {
+            // Long runs of one shift keep the daily rest, and leave few free days.
+            let k = r.below(4).to_u8()
+            for _n in 0..3 + r.below(9) {
+                row.push(k)
+            }
+            for _n in 0..1 + r.below(4) {
+                row.push(4)
+            }
+        }
+        while row.len() > days {
+            let _ = row.pop() ?? 0u8
+        }
+        let x = one_person(row, nurse_shifts(), .Nurse)
+        let accepted = x.accepts(row, Limits {})
+        if searched(x) {
+            assert accepted
+            good += 1
+        } else if accepted {
+            refused += 1
+        } else if searched(one_person(row, nurse_shifts(), .WorkingTime)) {
+            only_law += 1
+        }
+    }
+    // The search is stricter than the final check, but only in a small part of the rows.
+    assert good > 200 && only_law > 50 && refused < good
+}
+
+test "improvement keeps the rules for nurses and consultants" {
+    let r = Rng { x: 60606 }
+    for round in 0..24u64 {
+        let days = 14 * (1 + round % 3)
+        let nurse = round % 2 == 0
+        let x = Roster { people: 6, days, rules: if nurse { .Nurse } else { .Consultant }, shifts: nurse_shifts() }
+        x.agreed = [true, true, false, true, false, true]
+        x.cover = Vec.filled(days * 4, 0u64)
+        x.wishes = Vec.filled(6 * days, Option<Wish>.None)
+        for p in 0..6u64 {
+            let week = nurse_row(if x.agrees(p) { ["EE-EEL--LLLL--", "NN--EEE--LLL-E"][p % 2] } else { "EEEEE--SESES--" }, 14)
+            for d in 0..days {
+                let k = week[d % 14].to_u64()
+                if k < 4 {
+                    x.cover[d * 4 + k] += 1
+                }
+                let w = r.below(6)
+                if w == 0 {
+                    x.wishes[p * days + d] = .Some(.Off)
+                } else if w < 4 {
+                    x.wishes[p * days + d] = .Some(.Want { shift: r.below(4) })
+                }
+            }
+        }
+        let s = x.solver(Limits {})
+        assert s.solve(std.u64.MAX) == satsolver.Status.Sat
+        let m = Improver.new(x, x.plan(s), round + 1)
+        let first = m.best_score
+        for k in 0..150u64 {
+            let _ = m.round(x, k % m.shapes.len(), k % 3 == 0, k % 2, 200)
+            assert x.accepts(m.plan, Limits {})
+        }
+        assert obeys(x, m.plan) && obeys(x, m.best)
+        assert m.best_score.better(first)
+    }
+}

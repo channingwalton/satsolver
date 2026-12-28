@@ -1,0 +1,215 @@
+namespace roster
+
+const LETTERS: str = "ELTDNKMSABXY"
+
+/// Shift types, in the order of `LETTERS`: E early, L late, T ends at 01:00, D 12.5 hours, N a night of
+/// 12 hours, K a night of 9 hours, M exactly 10 hours, S 9.5 hours, A starts at 05:00, B starts at
+/// 04:59, X exactly 13 hours, Y 13 hours and 1 minute.
+fn doctor_shifts() -> Vec<Shift> {
+    [Shift { start: 420, end: 900 }, Shift { start: 840, end: 1320 }, Shift { start: 1020, end: 1500 },
+        Shift { start: 420, end: 1170 }, Shift { start: 1170, end: 1890 }, Shift { start: 1320, end: 1860 },
+        Shift { start: 540, end: 1140 }, Shift { start: 480, end: 1050 }, Shift { start: 300, end: 780 },
+        Shift { start: 299, end: 780 }, Shift { start: 480, end: 1260 }, Shift { start: 480, end: 1261 }]
+}
+
+/// A roster of one person, where the cover is exactly this row.
+fn one_person(row: Vec<u8>, shifts: Vec<Shift>, rules: Rules) -> Roster {
+    let kinds = shifts.len()
+    let r = Roster { people: 1, days: row.len(), rules, shifts: shifts.clone() }
+    r.cover = Vec.filled(row.len() * kinds, 0u64)
+    r.wishes = Vec.filled(row.len(), Option<Wish>.None)
+    for d in 0..row.len() {
+        if row[d].to_u64() < kinds {
+            r.cover[d * kinds + row[d].to_u64()] = 1
+        }
+    }
+    move r
+}
+
+fn searched(r: Roster) -> bool {
+    let s = r.solver(Limits {})
+    s.solve(std.u64.MAX) == satsolver.Status.Sat
+}
+
+/// Reports whether a doctor can work this row, with free days at the end. The search must agree.
+fn doctor_can(text: str, days: u64, weekends: u64) -> bool {
+    let row: Vec<u8> = []
+    for c in text.chars() {
+        let k: u8 = 0
+        for x in LETTERS.chars() {
+            if x == c {
+                break
+            }
+            k += 1
+        }
+        row.push(k)
+    }
+    while row.len() < days {
+        row.push(LETTERS.len().to_u8())
+    }
+    let r = one_person(row, doctor_shifts(), .ResidentDoctor { weekends })
+    let good = r.accepts(row, Limits {})
+    assert searched(r) == good
+    good
+}
+
+test "a doctor's shift has at most 13 hours" {
+    assert doctor_can("X", 7, 3)
+    assert !doctor_can("Y", 7, 3)
+}
+
+test "a doctor has at most four long shifts, and then 48 hours of rest" {
+    assert doctor_can("DDD-D", 14, 3)
+    // The fourth shift ends at 19:30. Two days later, a night starts at 19:30 and an early shift at 07:00.
+    assert doctor_can("DDDD-N", 14, 3)
+    assert !doctor_can("DDDD-E", 14, 3)
+    assert !doctor_can("DDDDD", 14, 3)
+    // Exactly 10 hours is not a long shift.
+    assert doctor_can("MMMMM", 14, 3)
+}
+
+test "a doctor has at most four nights, and then 46 hours of rest" {
+    assert doctor_can("KKKK", 14, 3)
+    assert !doctor_can("KKKKK", 14, 3)
+    // A night ends at 07:00. Two days later, 05:00 is exactly 46 hours after it.
+    assert doctor_can("K--A", 14, 3)
+    assert !doctor_can("K--B", 14, 3)
+    // A free day between two nights leaves 39 hours.
+    assert !doctor_can("K-K", 14, 3)
+    // A shift until 01:00 has only 2 hours after 23:00, so it is not a night.
+    assert doctor_can("T-E", 14, 3)
+}
+
+test "a doctor works at most 72 hours in 168 hours" {
+    assert doctor_can("DDD-DDS", 14, 3)
+    assert !doctor_can("DDD-DDM", 14, 3)
+    // Four nights and 24.5 hours: the first 30 minutes of the second D are inside the 168 hours.
+    assert doctor_can("NNNN---S", 14, 3)
+}
+
+test "a doctor works on at most seven days in a row, and then has 48 hours of rest" {
+    assert doctor_can("EEEEEEE--E", 14, 3)
+    assert !doctor_can("EEEEEEE-E", 14, 3)
+    assert !doctor_can("EEEEEEEE", 14, 3)
+    // The last night also takes the next day. It ends at 07:00, 48 hours before the early shift.
+    assert doctor_can("EEKKKK--E", 14, 3)
+    assert !doctor_can("EEKKKK--A", 14, 3)
+    assert !doctor_can("EEEKKKK", 14, 3)
+    // The night ends on the day after the roster.
+    assert !doctor_can("-------EEEKKKK", 14, 2)
+}
+
+test "a doctor works at most one weekend in three, or in two" {
+    let two = "-----E-------E"
+    assert !doctor_can(two, 28, 3)
+    assert doctor_can(two, 28, 2)
+    assert !doctor_can(two, 21, 2)
+    assert doctor_can(two, 42, 3)
+    // A Friday shift counts only if it ends after midnight.
+    assert !doctor_can("-----E-----T", 21, 3)
+    assert doctor_can("-----E-----L", 21, 3)
+    // A short roster permits one weekend.
+    assert doctor_can("-----EE", 7, 3)
+}
+
+test "the average hours of a doctor use 26 weeks" {
+    // 50 hours a week for 17 weeks, then less work.
+    let text = ""
+    for w in 0..26u64 {
+        text = if w < 17 { "${text}MMMMM--" } else { "${text}MMMM---" }
+    }
+    assert doctor_can(text, 182, 3)
+    let row: Vec<u8> = []
+    for c in text.chars() {
+        row.push(if c == '-' { 1u8 } else { 0u8 })
+    }
+    assert !one_person(row, [Shift { start: 540, end: 1140 }], .WorkingTime).accepts(row, Limits {})
+}
+
+test "the search and the final check agree on the rules for doctors" {
+    let r = Rng { x: 4242 }
+    let good: u64 = 0
+    let bad: u64 = 0
+    let all = doctor_shifts()
+    let shifts: Vec<Shift> = [all[k] for k in 0..8u64]
+    for _round in 0..4000u64 {
+        let days = 14 + 7 * r.below(3)
+        let row: Vec<u8> = []
+        while row.len() < days {
+            // Runs of similar shifts reach the limits more often than independent days.
+            let k = r.below(8)
+            for _n in 0..1 + r.below(5) {
+                row.push((if r.below(6) == 0 { r.below(8) } else { k }).to_u8())
+            }
+            for _n in 0..1 + r.below(3) {
+                row.push(8)
+            }
+        }
+        while row.len() > days {
+            let _ = row.pop() ?? 0u8
+        }
+        // The weekly rest in the search is stricter, so rows that it refuses say nothing about doctors.
+        if !searched(one_person(row, shifts, .WorkingTime)) {
+            continue
+        }
+        let weekends = 2 + r.below(2)
+        let x = one_person(row, shifts, .ResidentDoctor { weekends })
+        let expected = x.accepts(row, Limits {})
+        assert searched(x) == expected
+        if expected {
+            good += 1
+        } else {
+            bad += 1
+        }
+    }
+    assert good > 100 && bad > 100
+}
+
+test "improvement keeps the rules for doctors" {
+    let r = Rng { x: 31337 }
+    // Three weeks that a doctor can repeat, with one weekend of nights.
+    let weeks: Vec<u64> = [9, 9, 0, 0, 3, 9, 9, 1, 1, 1, 1, 1, 9, 9, 0, 0, 9, 9, 5, 5, 5]
+    for round in 0..12u64 {
+        let days = 21 * (1 + round % 2)
+        let kinds = doctor_shifts().len()
+        let x = Roster { people: 6, days, rules: .ResidentDoctor { weekends: 2 + round % 2 }, shifts: doctor_shifts() }
+        x.cover = Vec.filled(days * kinds, 0u64)
+        x.wishes = Vec.filled(6 * days, Option<Wish>.None)
+        for p in 0..6u64 {
+            for d in 0..days {
+                let k = weeks[(d + p * 7) % 21]
+                if k < 9 {
+                    x.cover[d * kinds + k] += 1
+                }
+                let w = r.below(6)
+                if w == 0 {
+                    x.wishes[p * days + d] = .Some(.Off)
+                } else if w < 4 {
+                    x.wishes[p * days + d] = .Some(.Want { shift: [0u64, 1, 3, 5][r.below(4)] })
+                }
+            }
+        }
+        let s = x.solver(Limits {})
+        assert s.solve(std.u64.MAX) == satsolver.Status.Sat
+        let m = Improver.new(x, x.plan(s), round + 1)
+        let first = m.best_score
+        for k in 0..150u64 {
+            let _ = m.round(x, k % m.shapes.len(), k % 3 == 0, k % 2, 200)
+            assert x.accepts(m.plan, Limits {})
+        }
+        assert obeys(x, m.plan) && obeys(x, m.best)
+        assert m.best_score.better(first)
+    }
+}
+
+test "the roster parser reads the rules for doctors" {
+    let .Some(r) = parsed("roster 1 7\nrules resident-doctor 2\nshift A 420 900\n") else {
+        assert false
+        return
+    }
+    assert r.rules == Rules.ResidentDoctor { weekends: 2 }
+    assert !parses("roster 1 7\nrules resident-doctor\n")
+    assert !parses("roster 1 7\nrules resident-doctor 4\n")
+    assert !parses("roster 1 7\nrules nurse 2\n")
+    assert !parses("roster 1 7\nrules resident-doctor 2\nrules resident-doctor 3\n")
+}

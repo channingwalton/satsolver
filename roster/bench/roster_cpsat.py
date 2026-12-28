@@ -58,6 +58,9 @@ def build(inst, limits=None):
             for gap, spoilers in late.items():
                 if d >= gap and spoilers:
                     m.add_at_most_one([rest[d]] + [x[p][d - gap][s] for s in spoilers])
+        if inst.staff == "nurse":
+            rest = nurse_rest(m, inst, rest, [[x[p][d - gap][s] for gap, spoilers in late.items() if d >= gap
+                                               for s in spoilers] + [off[p][d].negated()] for d in days])
         for a, b, need in inst.rest_periods():
             m.add(sum(rest[a:b]) >= need)
 
@@ -78,6 +81,13 @@ def build(inst, limits=None):
             for a, b in periods:
                 m.add(total[b] - total[a] <= limit)
 
+    if inst.staff == "resident-doctor":
+        for p in people:
+            add_doctor(m, inst, x[p], off[p])
+    if inst.staff == "consultant":
+        for p in set(people) - inst.agreed:
+            m.add(sum(x[p][d][s] for d in days for s in shifts if inst.needs_agreement(d, s)) == 0)
+
     broken = [[] for _ in people]
     for pref in inst.prefs:
         cell = off[pref.person][pref.day] if pref.kind == "off" else x[pref.person][pref.day][pref.shift]
@@ -94,6 +104,88 @@ def build(inst, limits=None):
             if limit is not None:
                 m.add(value <= limit)
     return m, x, weight
+
+
+def nurse_rest(m, inst, rest, spoilers):
+    """The rest days of one nurse that count, so that two rests in one break have at least 70 hours.
+
+    In a break, the first rest day counts, the second does not, and each later one does. The first day of
+    a fortnight counts only if it is the first rest day of its break. Thus 3 or 4 rest days (83 or 107
+    hours) count at most 2 or 3 times, and 5 rest days (131 hours) at most 3 times. This is slightly
+    stricter than the handbook. `spoilers[day]` are the reasons why a day is not a rest day."""
+    counts = [m.new_bool_var("") for _ in rest]
+    for d, c in enumerate(counts):
+        m.add_implication(c, rest[d])
+        if d == 0:
+            continue
+        first = m.new_bool_var("")
+        m.add_bool_or(spoilers[d - 1]).only_enforce_if(first)
+        if d % 14 == 0 or d == 1:
+            m.add_implication(c, first)
+        else:
+            m.add_bool_or([c.negated(), first, rest[d - 1]])
+            m.add_bool_or([c.negated(), first, rest[d - 2]])
+    return counts
+
+
+def add_doctor(m, inst, x, off):
+    """The contract rules for one resident doctor, where x[day][shift] and off[day] are the variables."""
+    days, shifts, day = range(inst.days), inst.shifts, roster.DAY
+    long = [[x[d][s] for s, k in enumerate(shifts) if k.is_long] for d in days]
+    night = [[x[d][s] for s, k in enumerate(shifts) if k.is_night] for d in days]
+    busy = [m.new_bool_var("") for _ in range(inst.days + 1)]
+    for d in days:
+        for s, k in enumerate(shifts):
+            if k.minutes > roster.LONGEST_SHIFT:
+                m.add(x[d][s] == 0)
+            m.add_implication(x[d][s], busy[d])
+            if k.end > day:
+                m.add_implication(x[d][s], busy[d + 1])
+
+    def too_soon(s, d, gap, rest=roster.RUN_REST):
+        """The shifts that start less than `rest` minutes after shift `s` of day `d`."""
+        if d + gap >= inst.days:
+            return []
+        return [x[d + gap][b] for b, k in enumerate(shifts)
+                if gap * day + k.start - shifts[s].end < rest]
+
+    # After a night, the next day has another night, or no shift starts in the 46 hours after the night.
+    for d in days[:-1]:
+        for s, k in enumerate(shifts):
+            if k.is_night:
+                m.add_bool_or([x[d][s].negated(), off[d + 1]] + night[d + 1])
+                for gap in (2, 3):
+                    for later in too_soon(s, d, gap, roster.NIGHT_REST):
+                        m.add_bool_or([x[d][s].negated(), off[d + 1].negated(), later.negated()])
+    for d in days[:-4]:
+        m.add(sum(sum(night[d:d + 5], [])) <= 4)
+    for d in days[3:]:
+        for s, k in enumerate(shifts):
+            for gap in range(1, 4) if k.is_long else ():
+                m.add(sum(sum(long[d - 3:d], [])) + x[d][s] + sum(too_soon(s, d, gap)) <= 4)
+    for d in range(inst.days - 5):
+        run = [b.negated() for b in busy[d:d + 7]]
+        if d + 7 <= inst.days:
+            m.add_bool_or(run + [busy[d + 7].negated()])
+        for s, k in enumerate(shifts):
+            last = d + 5 if k.end > day else d + 6
+            for gap in range(2, 4):
+                for later in too_soon(s, last, gap):
+                    m.add_bool_or(run + [x[last][s].negated(), later.negated()])
+
+    # The hours in a period are highest when it starts with a shift, or ends with one.
+    for at in sorted({t % day for k in shifts for t in (k.start, k.end)}):
+        for d in range(max(1, inst.days - 6)):
+            a = d * day + at
+            m.add(sum(max(0, min(e * day + k.end, a + roster.WINDOW) - max(e * day + k.start, a)) * x[e][s]
+                      for e in days[max(0, d - 1):d + 8] for s, k in enumerate(shifts)) <= roster.WINDOW_LIMIT)
+
+    weekends = []
+    for d in range(5, inst.days + 1, 7):
+        weekends.append(m.new_bool_var(""))
+        for b in busy[d:d + 2]:
+            m.add_implication(b, weekends[-1])
+    m.add(sum(weekends) <= inst.most_weekends())
 
 
 def plan_of(solver, x):

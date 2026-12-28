@@ -17,9 +17,17 @@ pub struct Shift { start: u64, end: u64 }
 @derive(Copy, Eq)
 pub enum Wish { Off, Want { shift: u64 }, Avoid { shift: u64 } }
 
+/// The rules of the Working Time Regulations, or these and the contract of one group of NHS staff.
+/// A resident doctor works at most one weekend in `weekends`.
+@derive(Copy, Eq)
+pub enum Rules { WorkingTime, ResidentDoctor { weekends: u64 }, Consultant, Nurse }
+
 pub struct Roster {
     pub people: u64 = 0
     pub days: u64 = 0
+    pub rules: Rules = .WorkingTime
+    /// The consultants who agreed to work outside 07:00 to 19:00 from Monday to Friday. Empty for nobody.
+    agreed: Vec<bool> = []
     shifts: Vec<Shift> = []
     /// The number of people for each day and shift, at `day * shifts + shift`.
     cover: Vec<u64> = []
@@ -52,6 +60,24 @@ priv fn number_below(fields: Vec<str>, i: u64, end: u64) -> u64 fails { std.Malf
     n
 }
 
+fn parse_rules(f: Vec<str>) -> Rules fails { std.Malformed } {
+    if f[1] == "consultant" && f.len() == 2 {
+        return .Consultant
+    }
+    if f[1] == "nurse" && f.len() == 2 {
+        return .Nurse
+    }
+    if f[1] != "resident-doctor" {
+        fail std.Malformed { at: 1 }
+    }
+    // One weekend in 3 is the limit of the contract. One in 2 needs local approval.
+    let weekends = number(f, 2)?
+    if f.len() != 3 || (weekends != 2 && weekends != 3) {
+        fail std.Malformed { at: 2 }
+    }
+    .ResidentDoctor { weekends }
+}
+
 /// Parses the text that `bench/roster.py` writes. The one `roster` line must be first.
 /// Shifts must come before cover and preferences. A person can have one preference for each day.
 /// A missing cover line means zero people.
@@ -71,6 +97,20 @@ pub fn parse_roster(text: str) -> Roster fails { std.Malformed } {
             header = true
             r.people = number(f, 1)?
             r.days = number(f, 2)?
+        } else if f[0] == "rules" {
+            if r.rules != Rules.WorkingTime || f.len() < 2 {
+                fail std.Malformed { at: 0 }
+            }
+            r.rules = parse_rules(f)?
+        } else if f[0] == "agree" {
+            if r.rules != Rules.Consultant {
+                fail std.Malformed { at: 0 }
+            }
+            let person = number_below(f, 1, r.people)?
+            if r.agreed.len() == 0 {
+                r.agreed = Vec.filled(r.people, false)
+            }
+            r.agreed[person] = true
         } else if f[0] == "shift" {
             let start = number_below(f, 2, DAY)?
             let end = number_below(f, 3, MOST_MINUTES)?
@@ -145,6 +185,17 @@ fn Roster.reach(r: Roster) -> u64 {
         last = std.num.max(last, k.end)
     }
     (last + DAILY_REST - 1) / DAY
+}
+
+/// The number of days for the average of 48 hours a week.
+fn Roster.reference_days(r: Roster) -> u64 {
+    std.num.min(r.days, if r.rules is .ResidentDoctor(_) { DOCTOR_REFERENCE_DAYS } else { REFERENCE_DAYS })
+}
+
+/// The number of variables for each person and day. A doctor also has "work on this day", and "work at
+/// this weekend" on each Saturday. A nurse also has the variables of `add_nurse_rest`.
+fn Roster.slots(r: Roster) -> u64 {
+    r.shifts.len() + (match r.rules { .WorkingTime | .Consultant => 2u64, .ResidentDoctor(_) | .Nurse => 4u64 })
 }
 
 /// Reports whether shift `b` starts too soon when it is `gap` days after shift `a`. A day off never
@@ -222,6 +273,14 @@ pub fn Roster.accepts(r: Roster, plan: Vec<u8>, limits: Limits) -> bool {
         if !r.accepts_times(p, plan) {
             return false
         }
+        let accepted = match r.rules {
+            .WorkingTime | .Nurse => true,
+            .ResidentDoctor { weekends } => r.accepts_doctor(p, plan, weekends),
+            .Consultant => r.accepts_consultant(p, plan),
+        }
+        if !accepted {
+            return false
+        }
     }
     for i in 0..have.len() {
         if have[i] != r.cover[i] {
@@ -270,7 +329,14 @@ fn Roster.accepts_times(r: Roster, person: u64, plan: Vec<u8>) -> bool {
         }
         // A gap gives one weekly rest for each 24 hours after its first 11 hours. Each rest must be in
         // one fortnight and counts once, so the earliest fortnight takes only what it needs.
-        let left = if start > end + DAILY_REST { (start - end - DAILY_REST) / DAY } else { 0u64 }
+        // For a nurse, it gives one for each 35 hours.
+        let left = if r.rules == Rules.Nurse {
+            (std.num.max(start, end) - end) / NURSE_REST
+        } else if start > end + DAILY_REST {
+            (start - end - DAILY_REST) / DAY
+        } else {
+            0u64
+        }
         for w in 0..fortnights {
             let from = std.num.max(end, (w * 14 + 1) * DAY)
             let to = std.num.min(start, (std.num.min(w * 14 + 14, r.days) + 1) * DAY)
@@ -291,7 +357,7 @@ fn Roster.accepts_times(r: Roster, person: u64, plan: Vec<u8>) -> bool {
             return false
         }
     }
-    let span = std.num.min(r.days, REFERENCE_DAYS)
+    let span = r.reference_days()
     for a in 0..r.days - span + 1 {
         if (hours[a + span] - hours[a]) * 7 > span * WEEKLY_LIMIT {
             return false
@@ -306,7 +372,9 @@ pub struct Block { people: Vec<u64>, from: u64, to: u64, tail: u64 }
 
 fn Roster.block(r: Roster, people: Vec<u64>, from: u64, to: u64) -> Block {
     // The day after the roster is always in the tail. It never counts as rest.
-    let tail = std.num.min(r.reach(), std.num.max(r.days - to, 1))
+    // For a nurse, a rest day also decides if the two days after it count.
+    let reach = r.reach() + (if r.rules == Rules.Nurse { 2u64 } else { 0u64 })
+    let tail = std.num.min(reach, std.num.max(r.days - to, 1))
     Block { people: people.clone(), from, to, tail }
 }
 
@@ -317,7 +385,7 @@ pub fn Roster.whole(r: Roster) -> Block {
 /// The literal for "person `i` of the block works this shift on this day". Shift `shifts.len()` is
 /// a day off, and `shifts.len() + 1` is a free day that counts as weekly rest.
 fn Roster.lit(r: Roster, b: Block, i: u64, day: u64, shift: u64) -> u32 {
-    (((i * (b.to - b.from + b.tail) + day - b.from) * (r.shifts.len() + 2) + shift) * 2).to_u32()
+    (((i * (b.to - b.from + b.tail) + day - b.from) * r.slots() + shift) * 2).to_u32()
 }
 
 /// The literals that are true when person `i` of the block has a broken preference in the block.
@@ -339,11 +407,14 @@ fn Roster.broken(r: Roster, b: Block, i: u64) -> Vec<u32> {
 fn Roster.block_solver(r: Roster, b: Block, plan: Vec<u8>) -> satsolver.Solver {
     let kinds = r.shifts.len()
     let n = b.people.len()
-    let nvars = n * (b.to - b.from + b.tail) * (kinds + 2)
+    let slots = r.slots()
+    let nvars = n * (b.to - b.from + b.tail) * slots
     let s = satsolver.Solver.new(nvars)
     // Most people do not work most shifts, so "no" is the better first guess.
     for v in 0..nvars {
-        s.prefer((v * 2).to_u32() + (if v % (kinds + 2) < kinds { 1u32 } else { 0u32 }))
+        let k = v % slots
+        let likely = k == kinds || k == kinds + 1 || (k == kinds + 2 && r.rules == Rules.Nurse)
+        s.prefer((v * 2).to_u32() + (if likely { 0u32 } else { 1u32 }))
     }
     let inside: Vec<bool> = Vec.filled(r.people, false)
     for p in b.people {
@@ -407,9 +478,10 @@ fn Roster.add_person(r: Roster, mut s: satsolver.Solver, b: Block, i: u64, plan:
             }
         }
     }
+    let rest_slot = if r.rules == Rules.Nurse { kinds + 2 } else { kinds + 1 }
     // The days of the tail are fixed, but a shift in the block can stop them from being weekly rest.
     for d in b.from..b.to + b.tail {
-        let rest = r.lit(b, i, d, kinds + 1)
+        let rest = r.lit(b, i, d, rest_slot)
         if d < b.to {
             s.add_clause([rest ^ 1, r.lit(b, i, d, kinds)])
         } else {
@@ -443,7 +515,7 @@ fn Roster.add_person(r: Roster, mut s: satsolver.Solver, b: Block, i: u64, plan:
         for d in from..to {
             if d >= b.from && d < b.to + b.tail {
                 row.push(r.lit(b, i, d, kinds + 1))
-            } else if need > 0 && r.rested(plan, base, d, reach) {
+            } else if need > 0 && (if r.rules == Rules.Nurse { r.nurse_rested(plan, base, d, reach) } else { r.rested(plan, base, d, reach) }) {
                 need -= 1
             }
         }
@@ -451,9 +523,15 @@ fn Roster.add_person(r: Roster, mut s: satsolver.Solver, b: Block, i: u64, plan:
         from = to
     }
     r.add_hours(mut s, b, i, plan)
+    match r.rules {
+        .WorkingTime => {}
+        .ResidentDoctor { weekends } => r.add_doctor(mut s, b, i, plan, weekends)
+        .Consultant => r.add_consultant(mut s, b, i)
+        .Nurse => r.add_nurse_rest(mut s, b, i, plan, reach)
+    }
 }
 
-/// At most 48 hours a week on average, in each period of 17 weeks.
+/// At most 48 hours a week on average, in each reference period.
 fn Roster.add_hours(r: Roster, mut s: satsolver.Solver, b: Block, i: u64, plan: Vec<u8>) {
     let base = b.people[i] * r.days
     // The minutes of the fixed days before each day.
@@ -462,7 +540,7 @@ fn Roster.add_hours(r: Roster, mut s: satsolver.Solver, b: Block, i: u64, plan: 
         let m = if d >= b.from && d < b.to { 0u64 } else { r.minutes(plan[base + d].to_u64()) }
         fixed.push(fixed[d] + m)
     }
-    let span = std.num.min(r.days, REFERENCE_DAYS)
+    let span = r.reference_days()
     let limit = span * WEEKLY_LIMIT / 7
     let used: u64 = 0
     for a in 0..r.days - span + 1 {

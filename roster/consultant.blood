@@ -1,0 +1,47 @@
+// The rule for consultants in the NHS in England: Schedule 3, paragraph 6 of the 2003 terms and
+// conditions, version 16. The other limits on their hours are those in `roster.blood`.
+namespace roster
+
+// 07:00 and 19:00.
+const PLAIN_START: u64 = 420
+const PLAIN_END: u64 = 1140
+
+/// Reports whether this person agreed to work before 07:00, after 19:00 and at weekends.
+fn Roster.agrees(r: Roster, person: u64) -> bool {
+    person < r.agreed.len() && r.agreed[person]
+}
+
+/// Reports whether the shift has work before 07:00, after 19:00 or at the weekend. Day 0 is a Monday.
+fn Roster.needs_agreement(r: Roster, day: u64, shift: u64) -> bool {
+    shift < r.shifts.len() && (day % 7 >= 5 || r.shifts[shift].start < PLAIN_START || r.shifts[shift].end > PLAIN_END)
+}
+
+fn Roster.add_consultant(r: Roster, mut s: satsolver.Solver, b: Block, i: u64) {
+    if r.agrees(b.people[i]) {
+        return
+    }
+    for d in b.from..b.to {
+        for k in 0..r.shifts.len() {
+            if r.needs_agreement(d, k) {
+                s.add_clause([r.lit(b, i, d, k) ^ 1])
+            }
+        }
+    }
+}
+
+/// Checks the rule for one person. This works from clock times and shares no rule code with the search.
+fn Roster.accepts_consultant(r: Roster, person: u64, plan: Vec<u8>) -> bool {
+    for d in 0..r.days {
+        let k = plan[person * r.days + d].to_u64()
+        if k == r.shifts.len() || r.agrees(person) {
+            continue
+        }
+        for m in r.shifts[k].start..r.shifts[k].end {
+            let hour = m / 60 % 24
+            if hour < 7 || hour >= 19 || (d + m / DAY) % 7 >= 5 {
+                return false
+            }
+        }
+    }
+    true
+}

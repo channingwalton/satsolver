@@ -1,0 +1,38 @@
+namespace roster
+
+/// Reports whether a consultant can work one shift on this day. The search must agree.
+fn consultant_can(start: u64, end: u64, day: u64, agrees: bool) -> bool {
+    let row: Vec<u8> = Vec.filled(7, 1u8)
+    row[day] = 0
+    let r = one_person(row, [Shift { start, end }], .Consultant)
+    if agrees {
+        r.agreed = [true]
+    }
+    let good = r.accepts(row, Limits {})
+    assert searched(r) == good
+    good
+}
+
+test "a consultant works outside 07:00 to 19:00 on weekdays only by agreement" {
+    // Exactly 07:00 to 19:00 on a Friday, then one minute more at each end, and a Saturday.
+    assert consultant_can(420, 1140, 4, false)
+    for (start, end, day) in [(419u64, 1140u64, 4u64), (420u64, 1141u64, 4u64), (1320u64, 1860u64, 0u64), (540u64, 1020u64, 5u64), (540u64, 1020u64, 6u64)] {
+        assert !consultant_can(start, end, day, false)
+        assert consultant_can(start, end, day, true)
+    }
+}
+
+test "the roster parser reads the rules for consultants and nurses" {
+    let .Some(r) = parsed("roster 3 7\nrules consultant\nagree 1\n") else {
+        assert false
+        return
+    }
+    assert r.rules == Rules.Consultant && !r.agrees(0) && r.agrees(1) && !r.agrees(2)
+    assert parses("roster 1 7\nrules nurse\n")
+    assert !parses("roster 1 7\nrules nurse 2\n")
+    assert !parses("roster 1 7\nrules consultant\nrules nurse\n")
+    assert !parses("roster 1 7\nrules consultant\nagree 1\n")
+    // Only a consultant can agree, and the rules come first.
+    assert !parses("roster 1 7\nagree 0\n")
+    assert !parses("roster 1 7\nrules nurse\nagree 0\n")
+}

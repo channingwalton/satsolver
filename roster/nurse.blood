@@ -1,0 +1,61 @@
+// The weekly rest of nurses and other staff on the NHS terms and conditions (Agenda for Change),
+// version 63, paragraph 27.19. The other working time rules of section 27 are those in `roster.blood`.
+namespace roster
+
+// The weekly rest has 35 hours, with the 11 hours of daily rest. One break of 70 hours counts as two.
+// Under the regulations, a second rest in the same break needs only 24 hours more.
+const NURSE_REST: u64 = 2100
+
+/// Reports whether day `day` counts as weekly rest for a nurse, in the row of `plan` that starts at
+/// `base`. In a break, the first rest day counts, the second does not, and each later one does. The
+/// first day of a fortnight counts only if it is the first rest day of its break.
+///
+/// Thus a break never counts more often than its hours permit: at most 2 times in 3 rest days (83
+/// hours), 3 times in 4 or 5 (107 or 131 hours), and 4 times in two fortnights with 6 or more (155 hours).
+fn Roster.nurse_rested(r: Roster, plan: Vec<u8>, base: u64, day: u64, reach: u64) -> bool {
+    if !r.rested(plan, base, day, reach) {
+        return false
+    }
+    if day == 0 || !r.rested(plan, base, day - 1, reach) {
+        return true
+    }
+    day % 14 != 0 && day > 1 && r.rested(plan, base, day - 2, reach)
+}
+
+/// Permits the literal "counts as weekly rest" only for the days of `nurse_rested`. The slot after it
+/// is "this is a rest day", and the last slot is "the day before is not a rest day".
+fn Roster.add_nurse_rest(r: Roster, mut s: satsolver.Solver, b: Block, i: u64, plan: Vec<u8>, reach: u64) {
+    let kinds = r.shifts.len()
+    let base = b.people[i] * r.days
+    for d in b.from..std.num.min(b.to + b.tail, r.days) {
+        let counts = r.lit(b, i, d, kinds + 1)
+        s.add_clause([counts ^ 1, r.lit(b, i, d, kinds + 2)])
+        if d == 0 {
+            continue
+        }
+        let first = r.lit(b, i, d, kinds + 3)
+        if d == b.from {
+            s.add_clause([first ^ (if r.rested(plan, base, d - 1, reach) { 1u32 } else { 0u32 })])
+        } else {
+            // The day before is not a rest day because of a shift on it, or a shift that spoils it.
+            let why: Vec<u32> = [first ^ 1]
+            for k in 0..kinds {
+                why.push(r.known(b, i, plan, d - 1, k))
+                for gap in 1..std.num.min(reach, d - 1) + 1 {
+                    if r.spoils_rest(k, gap) {
+                        why.push(r.known(b, i, plan, d - 1 - gap, k))
+                    }
+                }
+            }
+            add_known_clause(mut s, why)
+        }
+        if d % 14 == 0 || d == 1 {
+            s.add_clause([counts ^ 1, first])
+            continue
+        }
+        for e in d - 2..d {
+            let rest = if e >= b.from { r.lit(b, i, e, kinds + 2) } else if r.rested(plan, base, e, reach) { YES } else { NO }
+            add_known_clause(mut s, [counts ^ 1, first, rest])
+        }
+    }
+}
