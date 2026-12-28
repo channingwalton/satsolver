@@ -1,0 +1,23 @@
+namespace satsolver
+
+pub struct Answer {
+    pub status: Status
+    pub model: Vec<bool>
+    pub stats: Stats
+    pub simplify_ns: u64
+}
+
+/// Solves `f`, with at most `max_conflicts` conflicts.
+pub fn solve(f: Cnf, max_conflicts: u64) -> Answer {
+    let t0 = std.perf.now_ns()
+    let p = simplify(f)
+    let g = p.reduced()
+    let simplify_ns = std.perf.now_ns() - t0
+    let s = Solver.new(g.nvars)
+    for i in 0..g.len() {
+        s.add_clause(g.clause(i))
+    }
+    let status = s.solve(max_conflicts)
+    let model: Vec<bool> = if status == Status.Sat { p.restore(s.model()) } else { [] }
+    Answer { status, model, stats: s.stats.clone(), simplify_ns }
+}

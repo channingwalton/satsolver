@@ -15,7 +15,7 @@ trap 'rm -rf "$db"' EXIT
 rm -f build/satsolver build/roster
 mkdir -p build
 blood check --db "$db"
-blood build satsolver.main --release --db "$db" -o build/satsolver
+blood build satsolver_cli.main --release --db "$db" -o build/satsolver
 blood build roster.main --release --db "$db" -o build/roster
 blood test --release --db "$db"
 

@@ -1,0 +1,8 @@
+Package {
+    name: "satsolver_cli"
+    version: "0.1.0"
+    entry: "satsolver_cli.main"
+    deps: [
+        Dep { name: "satsolver", source: .Path { path: "../satsolver" } }
+    ]
+}

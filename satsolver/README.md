@@ -1,13 +1,13 @@
 # satsolver
 
-A Boolean satisfiability (SAT) solver: a library, and a program that reads DIMACS CNF files. Run the
-commands on this page from the root folder of the repository.
+A Boolean satisfiability (SAT) solver, as a library. The package `satsolver_cli` holds the program that
+reads DIMACS CNF files. Run the commands on this page from the root folder of the repository.
 
 ## Build and run
 
 ```sh
 mkdir -p build
-blood build satsolver.main --release -o build/satsolver
+blood build satsolver_cli.main --release -o build/satsolver
 build/satsolver formula.cnf
 ```
 
@@ -75,7 +75,8 @@ flowchart LR
 | `solver.blood` | Conflict-driven clause learning, restarts, clause deletion, vivification |
 | `walk.blood` | Local search that improves the initial values for the search |
 | `linear.blood` | Native counting constraints for the search |
-| `main.blood` | `solve` function and command line |
+| `solve.blood` | `solve` function, which simplifies and then searches |
+| `../satsolver_cli/main.blood` | Command line |
 
 ## Benchmarks
 
@@ -109,7 +110,7 @@ To repeat the comparison, install Python with the `ortools` package, then run:
 
 ```sh
 python satsolver/bench/fetch.py 40 formulas --skip 40
-BLOOD_CPU=native blood build satsolver.main --release --opt 3 -o build/satsolver
+BLOOD_CPU=native blood build satsolver_cli.main --release --opt 3 -o build/satsolver
 python satsolver/bench/compare.py --time-limit 60 formulas/*.cnf
 ```
 

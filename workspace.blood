@@ -1,4 +1,4 @@
 Workspace {
-    members: ["satsolver", "roster"]
+    members: ["satsolver", "satsolver_cli", "roster"]
     toolchain: "0.0.26"
 }
