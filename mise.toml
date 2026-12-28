@@ -1,0 +1,24 @@
+[env]
+# The Blood installer puts the compiler here. Not every shell has this folder in its PATH.
+_.path = ["~/.blood/bin"]
+
+[tasks.commit-check]
+description = "Clean build of both programs, then all Blood and Python tests"
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+
+# An empty database makes Blood compile this project again, without its earlier results.
+db=$(mktemp -d)
+trap 'rm -rf "$db"' EXIT
+
+rm -f build/satsolver build/roster
+mkdir -p build
+blood check --db "$db"
+blood build satsolver.main --release --db "$db" -o build/satsolver
+blood build roster.main --release --db "$db" -o build/roster
+blood test --release --db "$db"
+
+# Without ortools, the tests of the CP-SAT model are skipped.
+uv run --no-project --with ortools==9.15.6755 python -B -m unittest discover roster/bench
+'''
