@@ -26,6 +26,8 @@ it prints it.
 |---|---|
 | `parse.blood` | Parser for roster files |
 | `roster.blood` | The rules of a roster, as constraints |
+| `rules.blood` | The groups of staff, and everything that depends on the group |
+| `row.blood` | One person of a search: the literals and the fixed days |
 | `doctor.blood`, `consultant.blood`, `nurse.blood` | The rules for three groups of NHS staff |
 | `improve.blood` | Large neighbourhood search that improves a roster |
 | `main.blood` | Command line |

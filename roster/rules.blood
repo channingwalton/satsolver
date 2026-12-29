@@ -1,0 +1,105 @@
+// The groups of staff, and everything that depends on the group. The rules of one group are in
+// `doctor.blood`, `consultant.blood` or `nurse.blood`.
+namespace roster
+
+/// The rules of the Working Time Regulations, or these and the contract of one group of NHS staff.
+/// A resident doctor works at most one weekend in `weekends`.
+@derive(Copy, Eq)
+pub enum Rules { WorkingTime, ResidentDoctor { weekends: u64 }, Consultant, Nurse }
+
+// The variables of one person and day. The first slots are the shifts, in order. A group uses the last
+// two slots for its own facts, or does not have them.
+
+/// The slot for "this is a day off". Plans use the same number.
+fn Roster.day_off(r: Roster) -> u64 {
+    r.shifts.len()
+}
+
+/// The slot for "this day counts as weekly rest".
+fn Roster.counted_slot(r: Roster) -> u64 {
+    r.shifts.len() + 1
+}
+
+/// For a doctor: "there is work on this day", from a shift of this day or of the day before.
+fn Roster.busy_slot(r: Roster) -> u64 {
+    r.shifts.len() + 2
+}
+
+/// For a doctor, on a Saturday: "there is work at this weekend".
+fn Roster.weekend_slot(r: Roster) -> u64 {
+    r.shifts.len() + 3
+}
+
+/// The slot for "no shift takes a part of this day, or of the daily rest before it". For a nurse, not
+/// each such day counts as weekly rest.
+fn Roster.rest_day_slot(r: Roster) -> u64 {
+    match r.rules {
+        .WorkingTime | .ResidentDoctor(_) | .Consultant => r.counted_slot(),
+        .Nurse => r.shifts.len() + 2,
+    }
+}
+
+/// For a nurse: "the day before is not a rest day".
+fn Roster.first_rest_slot(r: Roster) -> u64 {
+    r.shifts.len() + 3
+}
+
+/// The number of slots for each person and day.
+fn Roster.slots(r: Roster) -> u64 {
+    match r.rules {
+        .WorkingTime | .Consultant => r.shifts.len() + 2,
+        .ResidentDoctor(_) | .Nurse => r.shifts.len() + 4,
+    }
+}
+
+/// The longest period for the average of 48 hours a week.
+fn Rules.reference_days(rules: Rules) -> u64 {
+    match rules {
+        .WorkingTime | .Consultant | .Nurse => REFERENCE_DAYS,
+        .ResidentDoctor(_) => DOCTOR_REFERENCE_DAYS,
+    }
+}
+
+/// The number of days after a rest day for which it decides if they count as weekly rest.
+fn Rules.rest_reach(rules: Rules) -> u64 {
+    match rules {
+        .WorkingTime | .ResidentDoctor(_) | .Consultant => 0,
+        .Nurse => 2,
+    }
+}
+
+/// Reports whether this fixed day counts as weekly rest.
+fn Roster.counts_as_rest(r: Roster, x: Row, day: u64) -> bool {
+    match r.rules {
+        .WorkingTime | .ResidentDoctor(_) | .Consultant => r.rested(x, day),
+        .Nurse => r.nurse_rested(x, day),
+    }
+}
+
+/// Adds the rules that only this group has.
+fn Roster.add_group_rules(r: Roster, mut s: satsolver.Solver, x: Row) {
+    match r.rules {
+        .WorkingTime => {}
+        .ResidentDoctor { weekends } => r.add_doctor(mut s, x, weekends)
+        .Consultant => r.add_consultant(mut s, x)
+        .Nurse => r.add_nurse_rest(mut s, x)
+    }
+}
+
+/// The number of weekly rests in a break of this many minutes. Only the final check uses this.
+fn Rules.weekly_rests(rules: Rules, minutes: u64) -> u64 {
+    match rules {
+        // One for each 24 hours after the first 11 hours.
+        .WorkingTime | .ResidentDoctor(_) | .Consultant => (std.num.max(minutes, DAILY_REST) - DAILY_REST) / DAY,
+        .Nurse => minutes / NURSE_REST,
+    }
+}
+
+/// Checks the rules that only this group has, for one person. Only the final check uses this.
+fn Roster.accepts_group(r: Roster, person: u64, plan: Vec<u8>) -> bool {
+    match r.rules {
+        .WorkingTime | .Nurse => true,
+        .ResidentDoctor { weekends } => r.accepts_doctor(person, plan, weekends),
+        .Consultant => r.accepts_consultant(person, plan),
+    }
+}

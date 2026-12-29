@@ -194,7 +194,7 @@ test "improvement keeps the rules for doctors" {
         let m = Improver.new(x, x.plan(s), round + 1)
         let first = m.best_score
         for k in 0..150u64 {
-            let _ = m.round(x, k % m.shapes.len(), k % 3 == 0, k % 2, 200)
+            let _ = m.round(x, k % m.shapes.len(), goal_of(k, k % 2), 200)
             assert x.accepts(m.plan, Limits {})
         }
         assert obeys(x, m.plan) && obeys(x, m.best)

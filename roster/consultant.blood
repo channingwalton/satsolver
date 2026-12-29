@@ -16,14 +16,14 @@ fn Roster.needs_agreement(r: Roster, day: u64, shift: u64) -> bool {
     shift < r.shifts.len() && (day % 7 >= 5 || r.shifts[shift].start < PLAIN_START || r.shifts[shift].end > PLAIN_END)
 }
 
-fn Roster.add_consultant(r: Roster, mut s: satsolver.Solver, b: Block, i: u64) {
-    if r.agrees(b.people[i]) {
+fn Roster.add_consultant(r: Roster, mut s: satsolver.Solver, x: Row) {
+    if r.agrees(x.person) {
         return
     }
-    for d in b.from..b.to {
+    for d in x.from..x.to {
         for k in 0..r.shifts.len() {
             if r.needs_agreement(d, k) {
-                s.add_clause([r.lit(b, i, d, k) ^ 1])
+                s.add_clause([x.lit(d, k) ^ 1])
             }
         }
     }
