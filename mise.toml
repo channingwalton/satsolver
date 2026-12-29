@@ -3,7 +3,7 @@
 _.path = ["~/.blood/bin"]
 
 [tasks.commit-check]
-description = "Lint with automatic fixes, clean build of both programs, then all Blood and Python tests"
+description = "Lint with automatic fixes, complexity check, clean build of both programs, then all Blood and Python tests"
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
@@ -22,6 +22,8 @@ if [[ $(blood lint --json --db "$db") != *'"count":0,'* ]]; then
   echo "commit-check: follow the lint advice above" >&2
   exit 1
 fi
+# No function can become more complex than the limit, or than its value in tools/complexity.json.
+uv run --no-project python -B tools/complexity.py --db "$db"
 blood build satsolver_cli.main --release --db "$db" -o build/satsolver
 blood build roster.main --release --db "$db" -o build/roster
 blood test --release --db "$db"
@@ -29,7 +31,7 @@ blood test --release --db "$db"
 # Without ortools, the tests of the CP-SAT model are skipped.
 # ortools 9.15 contains `~True` and `~False`, which Python deprecates. Hide only that warning. Unittest
 # shows no other warnings when a filter is set, so `-W default` turns them on again.
-for suite in roster/bench satsolver/bench; do
+for suite in roster/bench satsolver/bench tools; do
   uv run --no-project --with ortools==9.15.6755 python -B -W default \
     -W "ignore:Bitwise inversion '~' on bool:DeprecationWarning" -m unittest discover "$suite"
 done
