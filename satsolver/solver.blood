@@ -321,7 +321,7 @@ fn Solver.alloc(mut s: Solver, lits: [u32], learnt: bool, glue: u32) -> u32 {
     s.arena.push(lits.len().to_u32())
     let meta = glue << GLUE_SHIFT
     if learnt {
-        meta = meta | LEARNT | (if glue <= USEFUL_GLUE { USED_ONE * 2 } else { 0u32 })
+        meta = meta | LEARNT | first_use(glue)
     }
     s.arena.push(meta)
     s.arena.push(2)
@@ -566,17 +566,30 @@ fn Solver.propagate_impl(mut s: Solver, probing: bool, ignore: u32) -> u32 {
 
 // ---- Conflict analysis ----
 
-fn Solver.count_levels(mut s: Solver, from: u64, count: u64) -> u32 {
-    s.stamp_now += 1
-    let glue: u32 = 0
-    for k in from..from + count {
-        let lv = s.level[var_of(s.arena[k])].to_u64()
-        if lv > 0 && s.stamp[lv] != s.stamp_now {
-            s.stamp[lv] = s.stamp_now
-            glue += 1
+/// The number of levels above zero in `lits`. Gives each of these levels the stamp `now`.
+@inline
+fn count_levels(lits: [u32], level: Vec<u32>, mut stamp: Vec<u64>, now: u64) -> u32 {
+    let count: u32 = 0
+    for l in lits {
+        let lv = level[var_of(l)].to_u64()
+        if lv > 0 && stamp[lv] != now {
+            stamp[lv] = now
+            count += 1
         }
     }
-    glue
+    count
+}
+
+/// Marks the variables of `lits` that have no mark and a level above zero, and adds them to `found`.
+@inline
+fn mark_vars(lits: [u32], level: Vec<u32>, mut mark: Vec<u8>, mut found: Vec<u32>) {
+    for l in lits {
+        let v = var_of(l)
+        if mark[v] == 0 && level[v] > 0 {
+            mark[v] = SEEN
+            found.push(v.to_u32())
+        }
+    }
 }
 
 fn Solver.redundant(mut s: Solver, l: u32, depth: u64) -> bool {
@@ -613,42 +626,30 @@ fn Solver.redundant(mut s: Solver, l: u32, depth: u64) -> bool {
 
 /// Learns a first unique implication point clause into `s.learnt`. Returns its glue.
 fn Solver.analyze(mut s: Solver, confl: u32) -> u32 {
-    let cur = s.lim.len().to_u32()
+    s.resolve_to_uip(confl)
+    s.stamp_now += 1
+    let glue = count_levels(s.learnt, s.level, mut s.stamp, s.stamp_now)
+    s.minimise_learnt()
+    if s.stable {
+        s.mark_reason_side()
+    }
+    s.place_second_watch()
+    glue
+}
+
+/// Resolves the conflict with the reasons of its variables, from the end of the trail, until one
+/// literal of the current level remains. Its negation is the first literal of `s.learnt`.
+fn Solver.resolve_to_uip(mut s: Solver, confl: u32) {
     s.learnt.clear()
     s.learnt.push(0)
     let c = confl
     let p = NONE
+    // The marked variables of the current level that are not resolved yet.
     let open: u64 = 0
     let idx = s.trail.len()
     while true {
-        let ci = c.to_u64()
-        let first = ci + HEADER
-        let size = s.arena[ci].to_u64()
-        let meta = s.arena[ci + 1]
-        if (meta & LEARNT) != 0 {
-            let glue = meta >> GLUE_SHIFT
-            if glue > 2 {
-                let now = s.count_levels(first, size)
-                if now < glue {
-                    glue = now
-                }
-            }
-            let used = if glue <= USEFUL_GLUE { USED_ONE * 2 } else { 0u32 }
-            s.arena[ci + 1] = (glue << GLUE_SHIFT) | (meta & (LEARNT | DELETED | VIVIFIED)) | used
-        }
-        for k in first..first + size {
-            let q = s.arena[k]
-            let v = var_of(q)
-            if q != p && s.mark[v] == 0 && s.level[v] > 0 {
-                s.mark[v] = SEEN
-                s.analyzed.push(v.to_u32())
-                if s.level[v] >= cur {
-                    open += 1
-                } else {
-                    s.learnt.push(q)
-                }
-            }
-        }
+        s.refresh_learnt(c)
+        open += s.add_antecedent(c, p)
         idx -= 1
         while s.mark[var_of(s.trail[idx])] == 0 {
             idx -= 1
@@ -661,16 +662,55 @@ fn Solver.analyze(mut s: Solver, confl: u32) -> u32 {
         c = s.reason_clause(var_of(p))
     }
     s.learnt[0] = p ^ 1
+}
 
-    s.stamp_now += 1
-    let glue: u32 = 0
-    for k in 0..s.learnt.len() {
-        let lv = s.level[var_of(s.learnt[k])].to_u64()
-        if s.stamp[lv] != s.stamp_now {
-            s.stamp[lv] = s.stamp_now
-            glue += 1
+/// Records that the analysis used the clause `c`, and lowers its glue if possible. Input clauses do
+/// not change.
+@inline
+fn Solver.refresh_learnt(mut s: Solver, c: u32) {
+    let at = c.to_u64() + 1
+    let meta = s.arena[at]
+    if (meta & LEARNT) == 0 {
+        return
+    }
+    let glue = meta >> GLUE_SHIFT
+    if glue > 2 {
+        s.stamp_now += 1
+        glue = std.num.min(glue, count_levels(clause_lits(s.arena, c), s.level, mut s.stamp, s.stamp_now))
+    }
+    s.arena[at] = (glue << GLUE_SHIFT) | (meta & (LEARNT | DELETED | VIVIFIED)) | first_use(glue)
+}
+
+/// The "used" bits of a learnt clause that the search needs now. A useful clause keeps them for longer.
+@inline
+fn first_use(glue: u32) -> u32 {
+    if glue <= USEFUL_GLUE { USED_ONE * 2 } else { 0u32 }
+}
+
+/// Marks the new variables of the clause `c`, except the one of `p`. Adds the literals of lower
+/// levels to `s.learnt`, and returns the number of variables at the current level.
+@inline
+fn Solver.add_antecedent(mut s: Solver, c: u32, p: u32) -> u64 {
+    let current = s.lim.len().to_u32()
+    let open: u64 = 0
+    for q in clause_lits(s.arena, c) {
+        let v = var_of(q)
+        if q == p || s.mark[v] != 0 || s.level[v] == 0 {
+            continue
+        }
+        s.mark[v] = SEEN
+        s.analyzed.push(v.to_u32())
+        if s.level[v] >= current {
+            open += 1
+        } else {
+            s.learnt.push(q)
         }
     }
+    open
+}
+
+/// Removes the literals that the others imply. The levels of `s.learnt` must have the current stamp.
+fn Solver.minimise_learnt(mut s: Solver) {
     let j: u64 = 1
     for k in 1..s.learnt.len() {
         let q = s.learnt[k]
@@ -681,36 +721,28 @@ fn Solver.analyze(mut s: Solver, confl: u32) -> u32 {
     }
     s.learnt.truncate(j)
     s.clear_minimized()
-    if s.stable {
-        s.mark_reason_side()
-    }
+}
 
-    // Put a literal of the highest remaining level at position one.
-    if j > 1 {
-        let m: u64 = 1
-        for k in 2..j {
-            if s.level[var_of(s.learnt[k])] > s.level[var_of(s.learnt[m])] {
-                m = k
-            }
-        }
-        s.learnt.swap(1, m)
+/// Puts a literal of the highest remaining level at position one.
+fn Solver.place_second_watch(mut s: Solver) {
+    if s.learnt.len() < 2 {
+        return
     }
-    glue
+    let m: u64 = 1
+    for k in 2..s.learnt.len() {
+        if s.level[var_of(s.learnt[k])] > s.level[var_of(s.learnt[m])] {
+            m = k
+        }
+    }
+    s.learnt.swap(1, m)
 }
 
 /// Adds the variables in the reasons of the learnt literals to the bump set.
 fn Solver.mark_reason_side(mut s: Solver) {
     for q in s.learnt {
         let r = s.reason_clause(var_of(q))
-        if r == NONE {
-            continue
-        }
-        for l in clause_lits(s.arena, r) {
-            let v = l >> 1
-            if s.mark[v.to_u64()] == 0 && s.level[v.to_u64()] > 0 {
-                s.mark[v.to_u64()] = SEEN
-                s.analyzed.push(v)
-            }
+        if r != NONE {
+            mark_vars(clause_lits(s.arena, r), s.level, mut s.mark, mut s.analyzed)
         }
     }
 }
@@ -1468,13 +1500,7 @@ fn Solver.clear_minimized(mut s: Solver) {
 }
 
 fn Solver.mark_clause(mut s: Solver, c: u32) {
-    for l in clause_lits(s.arena, c) {
-        let v = l >> 1
-        if s.mark[v.to_u64()] == 0 && s.level[v.to_u64()] > 0 {
-            s.mark[v.to_u64()] = SEEN
-            s.minimized.push(v)
-        }
-    }
+    mark_vars(clause_lits(s.arena, c), s.level, mut s.mark, mut s.minimized)
 }
 
 // ---- Search ----

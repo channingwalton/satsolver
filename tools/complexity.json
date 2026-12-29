@@ -20,7 +20,6 @@
   "satsolver.Simplifier.try_eliminate": 18,
   "satsolver.Solver.add_at_most": 14,
   "satsolver.Solver.add_clause": 11,
-  "satsolver.Solver.analyze": 23,
   "satsolver.Solver.probe": 15,
   "satsolver.Solver.propagate_impl": 29,
   "satsolver.Solver.propagate_linear": 12,
