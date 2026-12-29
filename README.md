@@ -1,5 +1,7 @@
 # satsolver
 
+[![commit-check](https://github.com/channingwalton/satsolver/actions/workflows/commit-check.yml/badge.svg)](https://github.com/channingwalton/satsolver/actions/workflows/commit-check.yml)
+
 A Boolean satisfiability (SAT) solver written in [Blood](https://github.com/anomalyco/blood).
 It reads a formula in DIMACS CNF format. It then finds a satisfying assignment, or reports that
 none exists.
