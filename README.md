@@ -12,7 +12,7 @@ handles pure Boolean formulas and counting constraints. See the
 The repository is a Blood workspace with three packages:
 
 | Package | Content |
-|---|---|
+| --- | --- |
 | [`satsolver`](satsolver/README.md) | The solver, as a library |
 | [`satsolver_cli`](satsolver/README.md#build-and-run) | The program that reads DIMACS files |
 | [`roster`](roster/README.md) | Staff rosters: the first planned use of the solver |
