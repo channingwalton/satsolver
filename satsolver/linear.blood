@@ -54,7 +54,7 @@ pub fn Solver.add_at_most(mut s: Solver, lits: [u32], weights: [u32], bound: u32
             }
             left -= w
         } else if val == 0 && w > 0 {
-            terms.push((w << 32) | lits[k].to_u64())
+            terms.push(rank_key(w, lits[k].to_u64()))
             total += w
         }
     }
@@ -74,7 +74,7 @@ pub fn Solver.add_at_most(mut s: Solver, lits: [u32], weights: [u32], bound: u32
     let id = s.linear.len().to_u32()
     let forced: Vec<u32> = []
     for t in terms {
-        let l = (t & 4294967295).to_u32()
+        let l = ranked_item(t)
         let weight = (t >> 32).to_u32()
         s.linear.lits.push(l)
         s.linear.weights.push(weight)
@@ -120,7 +120,7 @@ fn Solver.propagate_linear(mut s: Solver) -> u32 {
     while confl == NONE && s.linear.head < before && s.trail.len() == before {
         let at = s.linear.head
         let l = s.trail[at]
-        s.linear.pos[(l >> 1).to_u64()] = at.to_u32()
+        s.linear.pos[var_of(l)] = at.to_u32()
         s.linear.head += 1
         let n = s.linear.uses[l.to_u64()].len()
         s.ticks += 1 + n
@@ -144,7 +144,7 @@ fn Solver.propagate_linear(mut s: Solver) -> u32 {
             while t < end && s.linear.weights[t].to_u64() > room {
                 let q = s.linear.lits[t]
                 if s.vals[q.to_u64()] == 0 {
-                    s.linear.pos[(q >> 1).to_u64()] = s.trail.len().to_u32()
+                    s.linear.pos[var_of(q)] = s.trail.len().to_u32()
                     s.assign(q ^ 1, LINEAR | u.id)
                 }
                 t += 1
@@ -159,7 +159,7 @@ fn Solver.propagate_linear(mut s: Solver) -> u32 {
 fn Solver.uncount(mut s: Solver, keep: u64) {
     for i in keep..s.trail.len() {
         let l = s.trail[i]
-        s.linear.pos[(l >> 1).to_u64()] = NONE
+        s.linear.pos[var_of(l)] = NONE
         if i < s.linear.head {
             for k in 0..s.linear.uses[l.to_u64()].len() {
                 let u = s.linear.uses[l.to_u64()][k]
@@ -180,7 +180,7 @@ fn Solver.write_reason(mut s: Solver, why: u32, p: u32) -> u32 {
     let limit = s.linear.head.to_u32()
     let sum: u64 = 0
     if p != NONE {
-        limit = s.linear.pos[(p >> 1).to_u64()]
+        limit = s.linear.pos[var_of(p)]
         for t in from..end {
             if s.linear.lits[t] == (p ^ 1) {
                 sum += s.linear.weights[t].to_u64()
@@ -189,7 +189,7 @@ fn Solver.write_reason(mut s: Solver, why: u32, p: u32) -> u32 {
     }
     for t in from..end {
         let q = s.linear.lits[t]
-        if s.vals[q.to_u64()] > 0 && s.linear.pos[(q >> 1).to_u64()] < limit {
+        if s.vals[q.to_u64()] > 0 && s.linear.pos[var_of(q)] < limit {
             sum += s.linear.weights[t].to_u64()
         }
     }
@@ -207,7 +207,7 @@ fn Solver.write_reason(mut s: Solver, why: u32, p: u32) -> u32 {
     }
     for t in from..end {
         let q = s.linear.lits[t]
-        let v = (q >> 1).to_u64()
+        let v = var_of(q)
         if s.vals[q.to_u64()] > 0 && s.linear.pos[v] < limit && s.level[v] > 0 {
             let w = s.linear.weights[t].to_u64()
             if w <= spare {

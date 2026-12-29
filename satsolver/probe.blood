@@ -35,7 +35,7 @@ fn Solver.probe(mut s: Solver, order: Vec<u32>, budget: u64) -> Vec<u32> {
         now = round * 2
         for k in before + 1..s.trail.len() {
             let l = s.trail[k]
-            positive[(l >> 1).to_u64()] = now + (l & 1)
+            positive[var_of(l)] = now + (l & 1)
         }
         s.backtrack(0)
         s.decide_lit(x ^ 1)
@@ -48,7 +48,7 @@ fn Solver.probe(mut s: Solver, order: Vec<u32>, budget: u64) -> Vec<u32> {
         fixed.clear()
         for k in before + 1..s.trail.len() {
             let l = s.trail[k]
-            let seen = positive[(l >> 1).to_u64()]
+            let seen = positive[var_of(l)]
             if seen == now + (l & 1) {
                 fixed.push(l)
             } else if (seen >> 1) == round {
@@ -89,15 +89,15 @@ fn Simplifier.probe(mut p: Simplifier, budget: u64) {
         for k in p.start[c]..p.start[c] + p.size[c].to_u64() {
             buf.push(p.lits[k])
             if p.size[c] == 2 {
-                used[(p.lits[k] >> 1).to_u64()] += 1
+                used[var_of(p.lits[k])] += 1
             }
         }
         let _ = s.alloc(buf, false, 0)
     }
     // Variables in many binary clauses come first: they propagate the most.
-    let keyed: Vec<u64> = [((4294967295u64 - used[v]) << 32) | v for v in 0..p.nvars if used[v] > 0]
+    let keyed: Vec<u64> = [rank_key(LOW_HALF - used[v], v) for v in 0..p.nvars if used[v] > 0]
     keyed.sort_unstable()
-    let order: Vec<u32> = [(x & 4294967295).to_u32() for x in keyed]
+    let order: Vec<u32> = [ranked_item(x) for x in keyed]
     let equal = s.probe(order, budget)
     if !s.ok {
         p.ok = false

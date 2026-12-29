@@ -103,7 +103,7 @@ fn Simplifier.add(mut p: Simplifier, sorted: Vec<u32>) {
         for k in at..at + n {
             let l = p.lits[k]
             p.occ[l.to_u64()].push(c)
-            p.touched[(l >> 1).to_u64()] = true
+            p.touched[var_of(l)] = true
         }
     }
 }
@@ -123,7 +123,7 @@ fn Simplifier.kill(mut p: Simplifier, c: u32) {
     let i = c.to_u64()
     p.dead[i] = true
     for k in p.start[i]..p.start[i] + p.size[i].to_u64() {
-        p.touched[(p.lits[k] >> 1).to_u64()] = true
+        p.touched[var_of(p.lits[k])] = true
     }
 }
 
@@ -140,10 +140,10 @@ fn Simplifier.strengthen(mut p: Simplifier, c: u32, l: u32) {
             p.lits[j] = q
             j += 1
             sig = sig | (1u64 << ((q >> 1) & 63).to_u64())
-            p.touched[(q >> 1).to_u64()] = true
+            p.touched[var_of(q)] = true
         }
     }
-    p.touched[(l >> 1).to_u64()] = true
+    p.touched[var_of(l)] = true
     p.sig[i] = sig
     p.size[i] = (n - 1).to_u32()
     p.occ[l.to_u64()].retain { x => x != c }
@@ -361,14 +361,14 @@ fn Simplifier.eliminate(mut p: Simplifier, growth: u64) -> u64 {
         if p.touched[v] && !p.eliminated[v] && p.vals[v * 2] == 0 {
             let a = p.live_occ((v * 2).to_u32())
             let b = p.live_occ((v * 2 + 1).to_u32())
-            order.push((std.num.min(a * b, 4294967295u64) << 32) | v)
+            order.push(rank_key(std.num.min(a * b, LOW_HALF), v))
         }
         p.touched[v] = false
     }
     order.sort_unstable()
     let count: u64 = 0
     for x in order {
-        let v = x & 4294967295
+        let v = ranked_item(x).to_u64()
         if !p.ok || p.steps > p.limit {
             break
         }
@@ -541,7 +541,7 @@ fn Simplifier.reduced(mut p: Simplifier) -> Cnf {
     for c in 0..p.start.len() {
         if !p.dead[c] {
             for k in p.start[c]..p.start[c] + p.size[c].to_u64() {
-                index[(p.lits[k] >> 1).to_u64()] = 0
+                index[var_of(p.lits[k])] = 0
             }
         }
     }
@@ -556,7 +556,7 @@ fn Simplifier.reduced(mut p: Simplifier) -> Cnf {
         if !p.dead[c] {
             for k in p.start[c]..p.start[c] + p.size[c].to_u64() {
                 let l = p.lits[k]
-                f.lits.push(index[(l >> 1).to_u64()] * 2 + (l & 1))
+                f.lits.push(index[var_of(l)] * 2 + (l & 1))
             }
             f.end_clause()
         }
@@ -576,7 +576,7 @@ fn Simplifier.restore(p: Simplifier, reduced: Vec<bool>) -> Vec<bool> {
         let at = end - 1 - n
         let sat = for k in at..end - 1 {
             let l = p.stack[k]
-            if model[(l >> 1).to_u64()] == ((l & 1) == 0) {
+            if model[var_of(l)] == is_positive(l) {
                 break true
             }
         } else {
@@ -584,7 +584,7 @@ fn Simplifier.restore(p: Simplifier, reduced: Vec<bool>) -> Vec<bool> {
         }
         if !sat {
             let l = p.stack[at]
-            model[(l >> 1).to_u64()] = (l & 1) == 0
+            model[var_of(l)] = is_positive(l)
         }
         end = at
     }

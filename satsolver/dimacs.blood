@@ -37,7 +37,7 @@ pub fn Cnf.satisfied_by(f: Cnf, model: Vec<bool>) -> bool {
     for i in 0..f.len() {
         let sat = false
         for l in f.clause(i) {
-            if model[(l >> 1).to_u64()] == ((l & 1) == 0) {
+            if model[var_of(l)] == is_positive(l) {
                 sat = true
             }
         }

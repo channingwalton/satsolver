@@ -73,6 +73,7 @@ flowchart LR
 | File | Content |
 |---|---|
 | `dimacs.blood` | Formula type and parser |
+| `literal.blood` | Helpers for literals, clauses in the arena and sort keys |
 | `simplify.blood` | Subsumption, variable elimination, equivalent literals |
 | `probe.blood` | Probing: assumes each variable both ways and keeps what must follow |
 | `solver.blood` | Conflict-driven clause learning, restarts, clause deletion, vivification |

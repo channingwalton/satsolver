@@ -1,0 +1,41 @@
+// The parts of a literal, of a clause in the arena and of a sort key. Literal `2 * v` is variable `v`,
+// and `2 * v + 1` is its negation, so `l ^ 1` negates `l`.
+namespace satsolver
+
+const LOW_HALF: u64 = 4294967295
+
+/// The variable of a literal, as an index.
+@inline(always)
+fn var_of(l: u32) -> u64 {
+    (l >> 1).to_u64()
+}
+
+@inline(always)
+fn is_positive(l: u32) -> bool {
+    (l & 1) == 0
+}
+
+/// The value of the variable that makes the literal true: 1 or -1.
+@inline(always)
+fn phase_of(l: u32) -> i8 {
+    if is_positive(l) { 1i8 } else { -1i8 }
+}
+
+/// The literals of the clause `c` in an arena.
+@inline(always)
+fn clause_lits(arena: Vec<u32>, c: u32) -> [u32] {
+    let first = c.to_u64() + HEADER
+    arena.view_of()[first..first + arena[c.to_u64()].to_u64()]
+}
+
+/// A key that sorts by `rank`, and then by `item`. Both must be less than 2^32.
+@inline(always)
+fn rank_key(rank: u64, item: u64) -> u64 {
+    (rank << 32) | item
+}
+
+/// The item of a `rank_key`.
+@inline(always)
+fn ranked_item(key: u64) -> u32 {
+    (key & LOW_HALF).to_u32()
+}
