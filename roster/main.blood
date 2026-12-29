@@ -1,5 +1,6 @@
 namespace roster
 
+@derive(Copy)
 struct Options { limits: Limits, seconds: u64, seed: u64 }
 
 /// Reads the options after the file name. The result is `None` if they are not correct.

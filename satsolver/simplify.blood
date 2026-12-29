@@ -574,13 +574,13 @@ fn Simplifier.restore(p: Simplifier, reduced: Vec<bool>) -> Vec<bool> {
     while end > 0 {
         let n = p.stack[end - 1].to_u64()
         let at = end - 1 - n
-        let sat = false
-        for k in at..end - 1 {
+        let sat = for k in at..end - 1 {
             let l = p.stack[k]
             if model[(l >> 1).to_u64()] == ((l & 1) == 0) {
-                sat = true
-                break
+                break true
             }
+        } else {
+            false
         }
         if !sat {
             let l = p.stack[at]

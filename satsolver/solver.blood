@@ -1160,8 +1160,7 @@ fn Solver.subsume_all(mut s: Solver, budget: u64) -> bool {
                     }
                     // `flip` is the one literal that occurs with the opposite sign.
                     let flip = NONE
-                    let fits = true
-                    for k in j + HEADER..j + HEADER + s.arena[j].to_u64() {
+                    let fits = for k in j + HEADER..j + HEADER + s.arena[j].to_u64() {
                         let q = s.arena[k]
                         if s.lit_stamp[q.to_u64()] == s.lit_now {
                             continue
@@ -1169,9 +1168,10 @@ fn Solver.subsume_all(mut s: Solver, budget: u64) -> bool {
                         if flip == NONE && s.lit_stamp[(q ^ 1).to_u64()] == s.lit_now {
                             flip = q ^ 1
                         } else {
-                            fits = false
-                            break
+                            break false
                         }
+                    } else {
+                        true
                     }
                     if fits && flip != NONE {
                         drop = flip

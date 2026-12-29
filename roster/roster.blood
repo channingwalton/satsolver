@@ -36,6 +36,7 @@ pub struct Roster {
 }
 
 /// Limits on the broken preferences: the highest personal count, and the total.
+@derive(Copy)
 pub struct Limits {
     pub worst: Option<u64> = .None
     pub total: Option<u64> = .None

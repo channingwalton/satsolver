@@ -3,7 +3,7 @@
 _.path = ["~/.blood/bin"]
 
 [tasks.commit-check]
-description = "Clean build of both programs, then all Blood and Python tests"
+description = "Lint with automatic fixes, clean build of both programs, then all Blood and Python tests"
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
@@ -15,6 +15,13 @@ trap 'rm -rf "$db"' EXIT
 rm -f build/satsolver build/roster
 mkdir -p build
 blood check --db "$db"
+# This writes the automatic fixes to the source files, and stops the check on errors and remaining warnings.
+blood lint --fix --db "$db"
+# Blood exits with 0 when it finds only advice, so count the findings to stop on advice too.
+if [[ $(blood lint --json --db "$db") != *'"count":0,'* ]]; then
+  echo "commit-check: follow the lint advice above" >&2
+  exit 1
+fi
 blood build satsolver_cli.main --release --db "$db" -o build/satsolver
 blood build roster.main --release --db "$db" -o build/roster
 blood test --release --db "$db"
