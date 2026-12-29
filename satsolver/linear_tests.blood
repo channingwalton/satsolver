@@ -126,6 +126,24 @@ test "long searches agree with a clause encoding" {
     assert reductions > 10
 }
 
+test "new counts discard decisions but keep earlier constraints" {
+    let s = Solver.new(2)
+    assert s.solve(std.u64.MAX) == Status.Sat
+    let a = if s.is_true(0) { 0u32 } else { 1u32 }
+    let b = if s.is_true(2) { 2u32 } else { 3u32 }
+    // A count satisfied by the old model must still constrain the next search.
+    s.add_at_least_count([a, b], 2)
+    s.reset()
+    s.add_clause([a ^ 1])
+    assert s.solve(std.u64.MAX) == Status.Unsat
+
+    let t = Solver.new(1)
+    assert t.solve(std.u64.MAX) == Status.Sat
+    let old = if t.is_true(0) { 0u32 } else { 1u32 }
+    t.add_at_most_count([old], 0)
+    assert t.solve(std.u64.MAX) == Status.Sat && !t.is_true(old)
+}
+
 test "counts at the limits" {
     let s = Solver.new(4)
     s.add_at_least_count([0u32, 2, 4, 6], 4)

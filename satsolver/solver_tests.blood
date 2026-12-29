@@ -143,6 +143,23 @@ test "a solver can continue after an answer" {
     assert s.solve(std.u64.MAX) == Status.Unsat
 }
 
+test "a new preference overrides the previous model on the next solve" {
+    let s = Solver.new(1)
+    assert s.solve(std.u64.MAX) == Status.Sat
+    let opposite = if s.is_true(0) { 1u32 } else { 0u32 }
+    s.prefer(opposite)
+    assert s.solve(std.u64.MAX) == Status.Sat && s.is_true(opposite)
+}
+
+test "a preference set after solving survives adding a constraint" {
+    let s = Solver.new(2)
+    assert s.solve(std.u64.MAX) == Status.Sat
+    let opposite = if s.is_true(0) { 1u32 } else { 0u32 }
+    s.prefer(opposite)
+    s.add_clause([2u32])
+    assert s.solve(std.u64.MAX) == Status.Sat && s.is_true(opposite) && s.is_true(2)
+}
+
 test "a solver stops at the conflict limit and can continue" {
     let f = pigeonhole(7)
     for step in [1u64, 2, 7, 50] {

@@ -42,7 +42,7 @@ fn Rule.holds(r: Rule, model: Vec<bool>) -> bool {
 
 @derive(Copy, Eq, Hash)
 enum Call {
-    /// Adds a rule, after a `reset` if the solver has searched.
+    /// Adds a rule directly, even after a complete or interrupted search.
     Add { rule: u64 },
     /// Searches until there is an answer.
     Solve,
@@ -151,9 +151,6 @@ impl verify.Sut<Seen, Call> for Driven {
         let before = d.s.stats.conflicts
         match a {
             .Add { rule } => {
-                if d.answer != .None {
-                    d.s.reset()
-                }
                 match d.rules[rule] {
                     .Clause { lits } => d.s.add_clause(lits),
                     .Linear { c } => d.s.add_at_most(c.lits, c.weights, c.bound),

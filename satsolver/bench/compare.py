@@ -8,6 +8,7 @@ unsolved file as twice the time limit.
 """
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -17,16 +18,23 @@ from pathlib import Path
 
 
 def read_cnf(path):
+    """Read the formula accepted by the binary, including optional and undersized headers."""
     clauses, cur, n = [], [], 0
-    for line in open(path):
-        if line.startswith("p"):
-            n = int(line.split()[2])
-        elif line.startswith("%"):
-            break
-        elif not line.startswith("c"):
-            for tok in map(int, line.split()):
-                if tok:
-                    cur.append(tok)
+    with open(path, "rb") as source:
+        for line in source:
+            fields = line.split()
+            if fields and fields[0] == b"p":
+                n = int(fields[2])
+                continue
+            for field in fields:
+                if field.startswith(b"c"):
+                    break
+                if field.startswith(b"%"):
+                    return n, clauses
+                lit = int(field)
+                if lit:
+                    n = max(n, abs(lit))
+                    cur.append(lit)
                 else:
                     clauses.append(cur)
                     cur = []
@@ -71,7 +79,16 @@ def median_run(f, repeat):
     return runs[0][0] if repeat == 1 else sorted(runs, key=lambda r: r[1])[repeat // 2][0], t
 
 
-def main():
+def baseline_results(path, settings):
+    """Old rows without a content digest or matching solver settings are cache misses."""
+    if not path:
+        return {}
+    return {row["sha256"]: (row["cpsat"], row["cpsat_s"])
+            for row in json.loads(Path(path).read_text())
+            if "sha256" in row and all(row.get(k) == v for k, v in settings.items())}
+
+
+def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("files", nargs="+", type=Path)
     ap.add_argument("--time-limit", type=float, default=60)
@@ -80,19 +97,24 @@ def main():
     ap.add_argument("--binary", default="build/satsolver")
     ap.add_argument("--baseline", help="JSON of an earlier run: reuse its CP-SAT results")
     ap.add_argument("--json")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
+    import ortools
+
     rows = []
-    known = {r["file"]: r for r in json.loads(Path(a.baseline).read_text())} if a.baseline else {}
+    settings = dict(ortools=ortools.__version__, workers=a.workers, limit_s=a.time_limit, repeat=a.repeat)
+    known = baseline_results(a.baseline, settings)
     print(f"{'file':34} {'ours':>6} {'s':>9} {'cp-sat':>7} {'s':>9} {'speed-up':>9}", flush=True)
     for path in a.files:
+        with path.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
         s1, t1 = median_run(lambda: run_ours(path, a.time_limit, a.binary), a.repeat)
-        if path.name in known:
-            s2, t2 = known[path.name]["cpsat"], known[path.name]["cpsat_s"]
+        if digest in known:
+            s2, t2 = known[digest]
         else:
             s2, t2 = median_run(lambda: run_cpsat(path, a.time_limit, a.workers), a.repeat)
         if "?" not in (s1, s2) and s1 != s2:
             raise SystemExit(f"{path}: WRONG ANSWER: ours {s1}, cp-sat {s2}")
-        rows.append(dict(file=path.name, ours=s1, ours_s=t1, cpsat=s2, cpsat_s=t2))
+        rows.append(dict(file=path.name, sha256=digest, **settings, ours=s1, ours_s=t1, cpsat=s2, cpsat_s=t2))
         print(f"{path.name[:34]:34} {s1:>6} {t1:9.3f} {s2:>7} {t2:9.3f} {t2 / max(t1, 1e-6):8.2f}x", flush=True)
     for who in ("ours", "cpsat"):
         par2 = sum(r[who + "_s"] if r[who] != "?" else 2 * a.time_limit for r in rows)
@@ -105,4 +127,5 @@ def main():
         Path(a.json).write_text(json.dumps(rows, indent=1))
 
 
-main()
+if __name__ == "__main__":
+    main()

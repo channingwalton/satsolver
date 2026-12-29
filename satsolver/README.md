@@ -50,7 +50,10 @@ Variables start at 0.
 | `prefer` | Sets the value that the search tries first |
 | `Solver.solve` | Searches, up to a limit on the conflicts |
 | `is_true`, `model` | Read the assignment after the result `Sat` |
-| `reset` | Removes the assignment, so that you can add constraints and search again |
+| `reset` | Discards search decisions and keeps fixed values and learned clauses |
+
+Adding a constraint or calling `prefer` automatically resets the search. Read the model first.
+You can set preferences before or after adding constraints for the next search.
 
 The fields of `Solver` are private, except `stats`. The other methods of `Solver` are for this package
 only, but the compiler does not enforce that.
@@ -113,6 +116,10 @@ python satsolver/bench/fetch.py 40 formulas --skip 40
 BLOOD_CPU=native blood build satsolver_cli.main --release --opt 3 -o build/satsolver
 python satsolver/bench/compare.py --time-limit 60 formulas/*.cnf
 ```
+
+Use `--json results.json` to save a run. A later run with `--baseline results.json` reuses CP-SAT
+results only when the formula contents, OR-Tools version, worker count, time limit and repeat count
+match. Older baselines without this information cause a fresh run.
 
 Add `--workers 0` to let CP-SAT choose its number of workers. `satsolver/bench/generate.py OUT_DIR` writes
 additional formulas, such as factoring, graph colouring and pigeonhole problems.

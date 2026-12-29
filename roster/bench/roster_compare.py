@@ -13,6 +13,7 @@ The questions for each roster, from easy to hard:
 
 The optimum comes from a CP-SAT run with the objective and all cores. Times are the median, and
 leave out process start, parsing and the time to build the model. Each roster is checked.
+When an optimum is zero, the question below it is skipped and has no timing row.
 """
 
 import argparse
@@ -99,6 +100,9 @@ def main():
                      "total": (high, total), "total-": (high, total - 1)}
         for name in a.questions:
             limits = limits_of[name]
+            if any(n is not None and n < 0 for n in limits):
+                print(f"{path.stem:22} {name:>9} skipped (optimum is zero)", flush=True)
+                continue
             ours = [run_ours(path, inst, limits, a)]
             # Our solver is deterministic, so more runs only reduce the noise in the time.
             ours += [run_ours(path, inst, limits, a) for _ in range(a.repeat - 1) if ours[0][0] != "?"]

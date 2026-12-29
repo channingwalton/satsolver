@@ -17,8 +17,9 @@ the one "roster" line is first:
   pref PERSON DAY want SHIFT    the person wants this shift on this day
   pref PERSON DAY avoid SHIFT   the person does not want this shift on this day
 
-SHIFT is the position of the shift in the file, from 0. Each broken preference costs 1. A person can
-have one preference for each day.
+SHIFT is the position of the shift in the file, from 0. Declare shifts before cover. Each day and
+shift can have one cover line, even for zero people. Each broken preference costs 1. A person can
+have one preference for each day. Records must have exactly the fields shown.
 
 The rules come from the Working Time Regulations 1998 (SI 1998/1833):
 
@@ -76,6 +77,7 @@ nobody has leave or an opt-out, there is no work before day 0, and no special ha
 import argparse
 import math
 import random
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -163,7 +165,8 @@ class Instance:
 
     def reach(self):
         """The number of days after a shift that the shift, or the 11 hours of rest, can affect."""
-        return min(self.days, (max(s.end for s in self.shifts) + DAILY_REST - 1) // DAY)
+        last = max((s.end for s in self.shifts), default=0)
+        return min(self.days, (last + DAILY_REST - 1) // DAY)
 
     def rest_conflict(self, first, second, gap):
         """True if `second` cannot start `gap` days after the day on which `first` started."""
@@ -226,6 +229,16 @@ def write(inst, path):
     Path(path).write_text("\n".join(lines) + "\n")
 
 
+def number(text, end=2**64):
+    """An unsigned roster field, optionally bounded by a dimension of the roster."""
+    if not re.fullmatch(r"\+?[0-9]+", text):
+        raise ValueError(f"expected an unsigned integer, got {text!r}")
+    value = int(text)
+    if value >= end:
+        raise ValueError(f"expected a number below {end}, got {text!r}")
+    return value
+
+
 def read(path):
     inst, seen = None, set()
     for line in Path(path).read_text().splitlines():
@@ -234,27 +247,46 @@ def read(path):
         kind, *v = line.split()
         if (inst is None) != (kind == "roster"):
             raise ValueError(f"{path}: the first line, and no other, must be the roster line: {line}")
-        if kind == "roster":
-            inst = Instance(int(v[0]), int(v[1]))
+        if kind == "roster" and len(v) == 2:
+            inst = Instance(number(v[0]), number(v[1]))
         elif kind == "rules":
-            if inst.staff or v not in (["resident-doctor", "2"], ["resident-doctor", "3"], ["consultant"], ["nurse"]):
-                raise ValueError(f"{path}: unknown or repeated rules: {line}")
-            inst.staff, inst.weekends = v[0], int(v[1]) if len(v) > 1 else None
-        elif kind == "agree":
-            if inst.staff != "consultant" or not 0 <= int(v[0]) < inst.people:
+            if inst.staff:
+                raise ValueError(f"{path}: repeated rules: {line}")
+            if len(v) == 2 and v[0] == "resident-doctor":
+                inst.weekends = number(v[1])
+                if inst.weekends not in (2, 3):
+                    raise ValueError(f"{path}: invalid weekend limit: {line}")
+            elif v not in (["consultant"], ["nurse"]):
+                raise ValueError(f"{path}: unknown rules: {line}")
+            inst.staff = v[0]
+        elif kind == "agree" and len(v) == 1:
+            if inst.staff != "consultant":
                 raise ValueError(f"{path}: only a consultant can agree: {line}")
-            inst.agreed.add(int(v[0]))
-        elif kind == "shift":
-            inst.shifts.append(Shift(v[0], int(v[1]), int(v[2])))
-        elif kind == "cover":
-            inst.cover[int(v[0]), int(v[1])] = int(v[2])
-        elif kind == "pref":
-            if (v[0], v[1]) in seen:
+            inst.agreed.add(number(v[0], inst.people))
+        elif kind == "shift" and len(v) == 3:
+            start, end = number(v[1], DAY), number(v[2], 1_000_000_000)
+            if end <= start or len(inst.shifts) == 255 or inst.cover:
+                raise ValueError(f"{path}: invalid or misplaced shift: {line}")
+            inst.shifts.append(Shift(v[0], start, end))
+        elif kind == "cover" and len(v) == 3:
+            key = number(v[0], inst.days), number(v[1], len(inst.shifts))
+            if key in inst.cover:
+                raise ValueError(f"{path}: repeated cover for this day and shift: {line}")
+            inst.cover[key] = number(v[2])
+        elif kind == "pref" and len(v) in (3, 4):
+            person, day = number(v[0], inst.people), number(v[1], inst.days)
+            if (person, day) in seen:
                 raise ValueError(f"{path}: a second preference for this person and day: {line}")
-            seen.add((v[0], v[1]))
-            inst.prefs.append(Pref(int(v[0]), int(v[1]), v[2], int(v[3]) if len(v) > 3 else None))
+            seen.add((person, day))
+            if v[2] == "off" and len(v) == 3:
+                shift = None
+            elif v[2] in ("want", "avoid") and len(v) == 4:
+                shift = number(v[3], len(inst.shifts))
+            else:
+                raise ValueError(f"{path}: invalid preference: {line}")
+            inst.prefs.append(Pref(person, day, v[2], shift))
         else:
-            raise ValueError(f"{path}: unknown line: {line}")
+            raise ValueError(f"{path}: invalid record: {line}")
     if inst is None:
         raise ValueError(f"{path}: no roster line")
     return inst

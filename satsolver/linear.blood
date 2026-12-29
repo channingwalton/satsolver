@@ -35,9 +35,9 @@ pub fn Linear.len(x: Linear) -> u64 {
 }
 
 /// Adds the constraint that the weights of the true literals sum to at most `bound`.
-/// The solver must be at level zero: after `solve`, call `reset` first. The literals must have
-/// different variables.
+/// Discards any previous search decisions. The literals must have different variables.
 pub fn Solver.add_at_most(mut s: Solver, lits: [u32], weights: [u32], bound: u32) {
+    s.reset()
     if !s.ok {
         return
     }
@@ -103,7 +103,7 @@ pub fn Solver.add_at_most_count(mut s: Solver, lits: [u32], bound: u64) {
 /// Adds the constraint that at least `bound` of the literals are true.
 pub fn Solver.add_at_least_count(mut s: Solver, lits: [u32], bound: u64) {
     if bound > lits.len() {
-        s.ok = false
+        s.add_clause([])
     } else if bound == 1 {
         s.add_clause(lits)
     } else {

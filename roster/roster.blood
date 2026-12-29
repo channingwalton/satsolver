@@ -81,20 +81,22 @@ fn parse_rules(f: Vec<str>) -> Rules fails { std.Malformed } {
 
 /// Parses the text that `bench/roster.py` writes. The one `roster` line must be first.
 /// Shifts must come before cover and preferences. A person can have one preference for each day.
-/// A missing cover line means zero people.
+/// Each day and shift has at most one cover line. A missing line means zero people.
 pub fn parse_roster(text: str) -> Roster fails { std.Malformed } {
     let r = Roster {}
     let header = false
+    let covered: Vec<bool> = []
     for line in text.lines() {
-        let f = line.trim().split(" ")
-        if f[0] == "" {
+        let f = line.trim().replace("\t", " ").split(" ")
+        f.retain { word => word != "" }
+        if f.len() == 0 {
             continue
         }
         // Cover and preferences are stored by the size of the roster, so the size cannot change.
         if header == (f[0] == "roster") {
             fail std.Malformed { at: 0 }
         }
-        if f[0] == "roster" {
+        if f[0] == "roster" && f.len() == 3 {
             header = true
             r.people = number(f, 1)?
             r.days = number(f, 2)?
@@ -103,7 +105,7 @@ pub fn parse_roster(text: str) -> Roster fails { std.Malformed } {
                 fail std.Malformed { at: 0 }
             }
             r.rules = parse_rules(f)?
-        } else if f[0] == "agree" {
+        } else if f[0] == "agree" && f.len() == 2 {
             if r.rules != Rules.Consultant {
                 fail std.Malformed { at: 0 }
             }
@@ -112,22 +114,24 @@ pub fn parse_roster(text: str) -> Roster fails { std.Malformed } {
                 r.agreed = Vec.filled(r.people, false)
             }
             r.agreed[person] = true
-        } else if f[0] == "shift" {
+        } else if f[0] == "shift" && f.len() == 4 && r.cover.len() == 0 {
             let start = number_below(f, 2, DAY)?
             let end = number_below(f, 3, MOST_MINUTES)?
             if end <= start || r.shifts.len() == MOST_SHIFTS {
                 fail std.Malformed { at: 3 }
             }
             r.shifts.push(Shift { start, end })
-        } else if f[0] == "cover" {
+        } else if f[0] == "cover" && f.len() == 4 {
             let kinds = r.shifts.len()
             if r.cover.len() == 0 {
                 r.cover = Vec.filled(r.days * kinds, 0u64)
+                covered = Vec.filled(r.cover.len(), false)
             }
             let at = number_below(f, 1, r.days)? * kinds + number_below(f, 2, kinds)?
-            if at >= r.cover.len() {
+            if at >= r.cover.len() || covered[at] {
                 fail std.Malformed { at }
             }
+            covered[at] = true
             r.cover[at] = number(f, 3)?
         } else if f[0] == "pref" {
             let person = number_below(f, 1, r.people)?
@@ -139,11 +143,11 @@ pub fn parse_roster(text: str) -> Roster fails { std.Malformed } {
                 r.wishes = Vec.filled(r.people * r.days, Option<Wish>.None)
             }
             let wish: Wish = .Off
-            if f[3] == "want" {
+            if f[3] == "want" && f.len() == 5 {
                 wish = .Want { shift: number_below(f, 4, r.shifts.len())? }
-            } else if f[3] == "avoid" {
+            } else if f[3] == "avoid" && f.len() == 5 {
                 wish = .Avoid { shift: number_below(f, 4, r.shifts.len())? }
-            } else if f[3] != "off" {
+            } else if f[3] != "off" || f.len() != 4 {
                 fail std.Malformed { at: 3 }
             }
             let at = person * r.days + day
@@ -163,9 +167,6 @@ pub fn parse_roster(text: str) -> Roster fails { std.Malformed } {
     }
     if r.cover.len() == 0 {
         r.cover = Vec.filled(r.days * r.shifts.len(), 0u64)
-    }
-    if r.cover.len() != r.days * r.shifts.len() {
-        fail std.Malformed { at: 0 }
     }
     r
 }

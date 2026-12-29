@@ -1,6 +1,9 @@
 """Tests for roster.py. Run: python -m unittest discover bench"""
 
 import importlib.util
+import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -58,6 +61,29 @@ class Generator(unittest.TestCase):
                     roster.read(path)
             path.write_text("\nroster 1 7\n")
             self.assertEqual(roster.read(path), roster.Instance(1, 7))
+
+    def test_records_have_exact_fields_and_valid_references(self):
+        base = "roster 1 7\nrules consultant\nshift day 480 960\n"
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "r"
+            for line in ("agree 0 false", "agree 1", "shift  480 960", "shift b 480 960 extra", "shift b 1440 1441",
+                         "shift b 480 480", "shift b 0 1000000000", "cover 0 1 1", "cover 7 0 1",
+                         "cover 0 0 -1", "cover 0 0 1 extra", "cover 0 0 1\nshift b 0 60",
+                         "pref 1 0 off", "pref 0 7 off", "pref 0 0 off 0", "pref 0 0 unknown",
+                         "pref 0 0 want", "pref 0 0 avoid -1", "pref 0 0 want 1", "pref 0 0 want 0 extra"):
+                with self.subTest(line=line), self.assertRaises(ValueError):
+                    path.write_text(base + line + "\n")
+                    roster.read(path)
+
+    def test_cover_and_preference_keys_are_numeric_and_unique(self):
+        base = "roster 1 7\nshift day 480 960\n"
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "r"
+            for records in ("cover 0 0 1\ncover 0 0 0", "cover 0 0 0\ncover 00 0 1",
+                            "cover 0 0 0\ncover 0 0 0", "pref 0 0 off\npref 00 0 want 0"):
+                with self.subTest(records=records), self.assertRaises(ValueError):
+                    path.write_text(base + records + "\n")
+                    roster.read(path)
 
 
 class Checker(unittest.TestCase):
@@ -210,6 +236,19 @@ class Preferences(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("ortools"), "needs ortools")
 class CpSat(unittest.TestCase):
+    @unittest.skipUnless(Path("build/roster").is_file(), "needs the roster binary")
+    def test_zero_optimum_skips_negative_limits_without_timing_them(self):
+        with tempfile.TemporaryDirectory() as d:
+            path, out = Path(d) / "r", Path(d) / "results.json"
+            path.write_text("roster 1 7\n")
+            run = subprocess.run([sys.executable, "-B", Path(__file__).with_name("roster_compare.py"),
+                                  path, "--repeat", "1", "--json", out], capture_output=True, text=True, check=True)
+            self.assertIn("highest- skipped", run.stdout)
+            self.assertIn("total- skipped", run.stdout)
+            rows = json.loads(out.read_text())
+            self.assertEqual([row["question"] for row in rows], ["rules", "highest", "total"])
+            self.assertTrue(all(row["ours"] == row["cpsat"] == "yes" for row in rows))
+
     def status(self, start, end, working_days):
         import roster_cpsat
 

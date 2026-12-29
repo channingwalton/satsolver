@@ -335,8 +335,9 @@ fn Solver.alloc(mut s: Solver, lits: [u32], learnt: bool, glue: u32) -> u32 {
     c
 }
 
-/// Adds an input clause. The solver must be at decision level zero: after `solve`, call `reset` first.
+/// Adds an input clause after discarding any decisions from the previous search.
 pub fn Solver.add_clause(mut s: Solver, input: [u32]) {
+    s.reset()
     if !s.ok {
         return
     }
@@ -1466,8 +1467,10 @@ pub fn Solver.model(s: Solver) -> Vec<bool> {
 
 // ---- Use by other packages ----
 
-/// Makes `l` the first value that the search tries for its variable.
+/// Discards previous decisions before setting the preferred value for the next search.
 pub fn Solver.prefer(mut s: Solver, l: u32) {
+    // Backtracking saves the old decisions, so set the new preference afterwards.
+    s.reset()
     s.saved[(l >> 1).to_u64()] = if (l & 1) == 0 { 1i8 } else { -1i8 }
 }
 
@@ -1476,7 +1479,7 @@ pub fn Solver.is_true(s: Solver, l: u32) -> bool {
     s.vals[l.to_u64()] > 0
 }
 
-/// Removes the assignment that `solve` found, so that you can add constraints. Fixed values stay.
+/// Discards search decisions. Fixed values stay. Adding a constraint or setting a preference does this automatically.
 pub fn Solver.reset(mut s: Solver) {
     s.backtrack(0)
 }

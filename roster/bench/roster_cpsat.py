@@ -47,7 +47,7 @@ def build(inst, limits=None):
     # outside that day. The next shift starts at `first` or later. A shift that ends after midnight
     # takes a part of the free day, and a longer shift can take a part of more days. This is safe, and
     # slightly stricter than the law.
-    first = min(s.start for s in inst.shifts)
+    first = min((s.start for s in inst.shifts), default=roster.DAY)
     late = {gap: [s for s in shifts if inst.shifts[s].end > gap * roster.DAY
                   or gap * roster.DAY - inst.shifts[s].end + first < roster.DAILY_REST]
             for gap in range(1, inst.reach() + 1)}
@@ -65,7 +65,7 @@ def build(inst, limits=None):
             m.add(sum(rest[a:b]) >= need)
 
     # Average hours, in the largest unit that divides the length of each shift. This also gives the limit for night workers.
-    unit = math.gcd(*(s.minutes for s in inst.shifts))
+    unit = math.gcd(*(s.minutes for s in inst.shifts)) or 1
     periods = inst.reference_periods()
     for p in people:
         day_hours = [sum(inst.shifts[s].minutes // unit * x[p][d][s] for s in shifts) for d in days]

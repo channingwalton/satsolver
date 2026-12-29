@@ -177,6 +177,31 @@ test "a roster has one header, before all other lines" {
     assert !parses("roster 2 7\nshift day 480 960\npref 1 0 want 0\nroster 7 2\ncover 1 0 1\n")
 }
 
+test "a roster record must have exactly the expected fields" {
+    assert !parses("roster 1 7 extra\n")
+    assert !parses("roster 1 7\nshift  480 960\n")
+    assert parses("roster  1 7\nshift\tday 480 960\n")
+    let base = "roster 1 7\nrules consultant\nshift day 480 960\n"
+    for line in ["agree 0 false", "shift other 0 60 extra", "cover 0 0 1 extra", "pref 0 0 off 0", "pref 0 0 want 0 extra", "pref 0 0 avoid 0 extra"] {
+        assert !parses("${base}${line}\n")
+    }
+}
+
+test "the first cover line fixes the number of shifts per day" {
+    let base = "roster 1 7\nshift day 480 960\n"
+    assert parses("${base}shift early 360 720\ncover 1 0 1\n")
+    assert !parses("${base}cover 1 0 1\nshift early 360 720\n")
+}
+
+test "cover is unique by day and shift even for an explicit zero" {
+    let base = "roster 1 7\nshift day 480 960\n"
+    assert parses("${base}cover 0 0 0\ncover 1 0 1\n")
+    assert !parses("${base}cover 0 0 1\ncover 0 0 0\n")
+    assert !parses("${base}cover 0 0 0\ncover 00 0 1\n")
+    assert !parses("${base}cover 0 0 0\ncover 0 0 0\n")
+    assert !parses("${base}pref 0 0 off\npref 00 0 off\n")
+}
+
 test "a weekly rest counts in one fortnight only" {
     // Shift 0 is early, 1 is late, 2 starts at 09:00 and 3 is short. Days 13 and 14 are free.
     let base = "roster 1 28\nshift early 420 900\nshift late 840 1320\nshift day 540 1020\nshift short 480 780\n"

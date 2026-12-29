@@ -29,6 +29,8 @@ blood test --release --db "$db"
 # Without ortools, the tests of the CP-SAT model are skipped.
 # ortools 9.15 contains `~True` and `~False`, which Python deprecates. Hide only that warning. Unittest
 # shows no other warnings when a filter is set, so `-W default` turns them on again.
-uv run --no-project --with ortools==9.15.6755 python -B -W default \
-  -W "ignore:Bitwise inversion '~' on bool:DeprecationWarning" -m unittest discover roster/bench
+for suite in roster/bench satsolver/bench; do
+  uv run --no-project --with ortools==9.15.6755 python -B -W default \
+    -W "ignore:Bitwise inversion '~' on bool:DeprecationWarning" -m unittest discover "$suite"
+done
 '''
