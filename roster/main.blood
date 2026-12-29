@@ -8,8 +8,7 @@ fn parse_options(args: Vec<str>) -> Option<Options> {
     let o = Options { limits: Limits {}, seconds: 0, seed: 1 }
     let i: u64 = 1
     while i < args.len() {
-        let value: Option<u64> = try number(args, i + 1)
-        let .Some(n) = value else {
+        let .Some(n) = number_at(args, i + 1) else {
             return .None
         }
         if args[i] == "--worst" {
@@ -28,9 +27,40 @@ fn parse_options(args: Vec<str>) -> Option<Options> {
     .Some(move o)
 }
 
+/// Reads a roster file. The result is `None` if it is not correct, after a message with the line.
+fn read_roster(path: str) -> Option<Roster> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    try { .Some(parse_roster(std.sys.Fs.read_text(path)?)?) } catch {
+        RosterError { line, problem } => {
+            std.sys.Stdio.eprintln("${path}:${line}: ${problem}")
+            .None
+        }
+        std.Malformed { at } => {
+            std.sys.Stdio.eprintln("${path}: expected UTF-8 text, found a different byte at ${at}")
+            .None
+        }
+        _ => ?
+    }
+}
+
+/// Improves the plan for the time in the options, which started at `t0`. Writes the first score and each
+/// better score to the error output.
+fn improve(r: Roster, plan: Vec<u8>, o: Options, t0: u64) -> Vec<u8> needs { std.sys.Stdio } {
+    let m = Improver.new(r, plan, o.seed)
+    if o.limits.total is .Some(most) {
+        m.most_total = most
+    }
+    print_score(m.best_score, t0)
+    m.run(r, t0 + o.seconds * 1000000000) { now => print_score(now, t0) }
+    m.best.clone()
+}
+
+fn print_score(score: Score, t0: u64) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("c ${(std.perf.now_ns() - t0) / 1000000} ms highest ${score.worst} total ${score.total}")
+}
+
 /// Finds a roster that obeys the rules and the limits. `--minimise` then improves it for a time,
-/// within the limits, and writes the first score and each better score to the error output.
-fn solve_roster(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, std.Malformed } {
+/// within the limits.
+fn solve_roster(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     if args.len() == 0 {
         std.sys.Stdio.eprintln(USAGE)
         return 2
@@ -39,7 +69,9 @@ fn solve_roster(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails 
         std.sys.Stdio.eprintln(USAGE)
         return 2
     }
-    let r = parse_roster(std.sys.Fs.read_text(args[0])?)?
+    let .Some(r) = read_roster(args[0])? else {
+        return 1
+    }
     let t0 = std.perf.now_ns()
     let s = r.solver(o.limits)
     let t1 = std.perf.now_ns()
@@ -51,13 +83,7 @@ fn solve_roster(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails 
     if status == satsolver.Status.Sat {
         let plan = r.plan(s)
         if o.seconds > 0 {
-            let m = Improver.new(r, plan, o.seed)
-            if o.limits.total is .Some(most) {
-                m.most_total = most
-            }
-            std.sys.Stdio.eprintln("c ${(t2 - t0) / 1000000} ms highest ${m.best_score.worst} total ${m.best_score.total}")
-            m.run(r, t0 + o.seconds * 1000000000) { now => std.sys.Stdio.eprintln("c ${(std.perf.now_ns() - t0) / 1000000} ms highest ${now.worst} total ${now.total}") }
-            plan = m.best.clone()
+            plan = improve(r, plan, o, t0)
         }
         if !r.accepts(plan, o.limits) {
             std.sys.Stdio.eprintln("internal error: the roster breaks a rule or a limit")
@@ -77,8 +103,8 @@ const MOST_SECONDS: u64 = 31536000
 const USAGE: str = "usage: roster FILE [--worst N] [--total N] [--minimise SECONDS] [--seed N]"
 
 /// Usage: roster FILE [--worst N] [--total N] [--minimise SECONDS] [--seed N]
-/// Exit status: 10 satisfiable, 20 unsatisfiable, 2 usage error, 3 wrong roster.
-pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+/// Exit status: 10 satisfiable, 20 unsatisfiable, 1 unreadable or incorrect file, 2 usage error, 3 wrong roster.
+pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host } {
         solve_roster(std.os.args())?
     }

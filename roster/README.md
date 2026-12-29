@@ -18,13 +18,14 @@ it prints it.
 |---|---|
 | 10 | Satisfiable |
 | 20 | Unsatisfiable |
-| 1 | The file cannot be read or parsed |
+| 1 | The file cannot be read or parsed. For a parse error, the message has the line number |
 | 2 | Usage error |
 | 3 | Internal error: the roster breaks a rule or a limit |
 
 | File | Content |
 |---|---|
-| `roster.blood` | Roster files, and their rules as constraints |
+| `parse.blood` | Parser for roster files |
+| `roster.blood` | The rules of a roster, as constraints |
 | `doctor.blood`, `consultant.blood`, `nurse.blood` | The rules for three groups of NHS staff |
 | `improve.blood` | Large neighbourhood search that improves a roster |
 | `main.blood` | Command line |

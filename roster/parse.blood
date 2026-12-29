@@ -1,0 +1,230 @@
+// The parser for the roster files that `bench/roster.py` writes.
+namespace roster
+
+// Far more than any shift needs, and small enough for a weight in a constraint.
+const MOST_MINUTES: u64 = 1000000000
+// A plan stores each shift, and the day off after the last shift, in one byte.
+const MOST_SHIFTS: u64 = 255
+
+/// The line of a roster file that is not correct, from 1, and what is wrong with it.
+pub struct RosterError { pub line: u64, pub problem: str }
+
+/// The words of one line. The first word is the name of the record.
+struct Record { line: u64, words: Vec<str> }
+
+/// A roster that is not complete yet.
+struct Draft {
+    roster: Roster
+    /// Reports whether each day and shift has a cover line. Empty before the first cover line.
+    covered: Vec<bool> = []
+}
+
+fn Record.error(f: Record, problem: str) -> RosterError {
+    RosterError { line: f.line, problem: "${f.words[0]}: ${problem}" }
+}
+
+fn Record.expect_words(f: Record, count: u64) fails { RosterError } {
+    if f.words.len() != count {
+        fail f.error("expected ${count - 1} fields, found ${f.words.len() - 1}")
+    }
+}
+
+/// The number in word `i`, which must be less than `end`.
+fn Record.number_below(f: Record, i: u64, end: u64, what: str) -> u64 fails { RosterError } {
+    let n = f.number(i, what)?
+    if n >= end {
+        fail f.error("${what} ${n} is not less than ${end}")
+    }
+    n
+}
+
+fn Record.number(f: Record, i: u64, what: str) -> u64 fails { RosterError } {
+    let .Some(n) = number_at(f.words, i) else {
+        fail f.error("expected a number for the ${what}")
+    }
+    n
+}
+
+/// The number in word `i`, or `None` if the word is missing or is not a number.
+fn number_at(words: Vec<str>, i: u64) -> Option<u64> {
+    if i >= words.len() {
+        return .None
+    }
+    let n: Option<u64> = try std.num.parse_u64(words[i])
+    n
+}
+
+/// The records of a text. Lines without words have none.
+fn records(text: str) -> Vec<Record> {
+    let out: Vec<Record> = []
+    let line: u64 = 0
+    for content in text.lines() {
+        line += 1
+        let words = content.trim().replace("\t", " ").split(" ")
+        words.retain { word => word != "" }
+        if words.len() > 0 {
+            out.push(Record { line, words: move words })
+        }
+    }
+    move out
+}
+
+/// Parses the text that `bench/roster.py` writes. The one `roster` line must be first.
+/// Shifts must come before cover and preferences. A person can have one preference for each day.
+/// Each day and shift has at most one cover line. A missing line means zero people.
+pub fn parse_roster(text: str) -> Roster fails { RosterError } {
+    let lines = records(text)
+    if lines.len() == 0 {
+        fail RosterError { line: 1, problem: "expected a roster line" }
+    }
+    let d = Draft { roster: parse_header(lines[0])? }
+    for i in 1..lines.len() {
+        d.add(lines[i])?
+    }
+    if d.covered.len() == 0 {
+        d.start_cover()
+    }
+    let Draft { roster, .. } = move d
+    roster
+}
+
+fn parse_header(f: Record) -> Roster fails { RosterError } {
+    if f.words[0] != "roster" {
+        fail f.error("expected the roster line first")
+    }
+    f.expect_words(3)?
+    let people = f.number(1, "number of people")?
+    let days = f.number(2, "number of days")?
+    Roster { people, days, wishes: Vec.filled(people * days, Option<Wish>.None) }
+}
+
+/// Adds a record that comes after the `roster` line.
+fn Draft.add(mut d: Draft, f: Record) fails { RosterError } {
+    match f.words[0] {
+        "rules" => d.add_rules(f)?
+        "agree" => d.add_agreement(f)?
+        "shift" => d.add_shift(f)?
+        "cover" => d.add_cover(f)?
+        "pref" => d.add_preference(f)?
+        "roster" => fail f.error("expected only one roster line")
+        _ => fail f.error("unknown record, expected rules, agree, shift, cover or pref")
+    }
+}
+
+fn Draft.add_rules(mut d: Draft, f: Record) fails { RosterError } {
+    if d.roster.rules != Rules.WorkingTime {
+        fail f.error("expected only one rules line")
+    }
+    if f.words.len() < 2 {
+        fail f.error("expected a group of staff")
+    }
+    d.roster.rules = parse_rules(f)?
+}
+
+fn parse_rules(f: Record) -> Rules fails { RosterError } {
+    match f.words[1] {
+        "consultant" => {
+            f.expect_words(2)?
+            .Consultant
+        }
+        "nurse" => {
+            f.expect_words(2)?
+            .Nurse
+        }
+        "resident-doctor" => {
+            f.expect_words(3)?
+            // One weekend in 3 is the limit of the contract. One in 2 needs local approval.
+            let weekends = f.number(2, "weekend limit")?
+            if weekends != 2 && weekends != 3 {
+                fail f.error("expected a weekend limit of 2 or 3, found ${weekends}")
+            }
+            .ResidentDoctor { weekends }
+        }
+        _ => fail f.error("expected consultant, nurse or resident-doctor, found ${f.words[1]}")
+    }
+}
+
+fn Draft.add_agreement(mut d: Draft, f: Record) fails { RosterError } {
+    f.expect_words(2)?
+    if d.roster.rules != Rules.Consultant {
+        fail f.error("expected the line \"rules consultant\" before this line")
+    }
+    let person = f.number_below(1, d.roster.people, "person")?
+    if d.roster.agreed.len() == 0 {
+        d.roster.agreed = Vec.filled(d.roster.people, false)
+    }
+    d.roster.agreed[person] = true
+}
+
+fn Draft.add_shift(mut d: Draft, f: Record) fails { RosterError } {
+    f.expect_words(4)?
+    // Cover is stored by the number of shifts, so that number cannot change later.
+    if d.covered.len() > 0 {
+        fail f.error("expected all shifts before the first cover line")
+    }
+    if d.roster.shifts.len() == MOST_SHIFTS {
+        fail f.error("expected at most ${MOST_SHIFTS} shifts")
+    }
+    let start = f.number_below(2, DAY, "start")?
+    let end = f.number_below(3, MOST_MINUTES, "end")?
+    if end <= start {
+        fail f.error("expected an end after the start ${start}, found ${end}")
+    }
+    d.roster.shifts.push(Shift { start, end })
+}
+
+/// Makes the cover of zero people for each day and shift.
+fn Draft.start_cover(mut d: Draft) {
+    let cells = d.roster.days * d.roster.shifts.len()
+    d.roster.cover = Vec.filled(cells, 0u64)
+    d.covered = Vec.filled(cells, false)
+}
+
+fn Draft.add_cover(mut d: Draft, f: Record) fails { RosterError } {
+    f.expect_words(4)?
+    let kinds = d.roster.shifts.len()
+    let day = f.number_below(1, d.roster.days, "day")?
+    let shift = f.number_below(2, kinds, "shift")?
+    let count = f.number(3, "number of people")?
+    if d.covered.len() == 0 {
+        d.start_cover()
+    }
+    let at = day * kinds + shift
+    if d.covered[at] {
+        fail f.error("day ${day} and shift ${shift} already have a cover line")
+    }
+    d.covered[at] = true
+    d.roster.cover[at] = count
+}
+
+fn Draft.add_preference(mut d: Draft, f: Record) fails { RosterError } {
+    let person = f.number_below(1, d.roster.people, "person")?
+    let day = f.number_below(2, d.roster.days, "day")?
+    let wish = parse_wish(f, d.roster.shifts.len())?
+    let at = person * d.roster.days + day
+    if d.roster.wishes[at].is_some() {
+        fail f.error("person ${person} already has a preference for day ${day}")
+    }
+    d.roster.wishes[at] = .Some(wish)
+}
+
+fn parse_wish(f: Record, kinds: u64) -> Wish fails { RosterError } {
+    if f.words.len() < 4 {
+        fail f.error("expected off, want or avoid")
+    }
+    match f.words[3] {
+        "off" => {
+            f.expect_words(4)?
+            .Off
+        }
+        "want" => {
+            f.expect_words(5)?
+            .Want { shift: f.number_below(4, kinds, "shift")? }
+        }
+        "avoid" => {
+            f.expect_words(5)?
+            .Avoid { shift: f.number_below(4, kinds, "shift")? }
+        }
+        _ => fail f.error("expected off, want or avoid, found ${f.words[3]}")
+    }
+}

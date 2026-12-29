@@ -1,0 +1,24 @@
+namespace roster
+
+/// The line number of the error in this text, or 0 if the text is correct.
+fn wrong_line(text: str) -> u64 {
+    try { let _ = parse_roster(text)?; 0 } catch { RosterError { line, .. } => line }
+}
+
+test "a parse error has the line of the bad record" {
+    assert wrong_line("") == 1
+    assert wrong_line("shift day 480 960\n") == 1
+    let base = "roster 2 7\n\nshift day 480 960\n"
+    assert wrong_line(base) == 0
+    for bad in ["roster 2 7", "other 1", "rules", "rules pilot", "rules resident-doctor 4", "agree 0", "shift a 480 480", "cover 7 0 1", "cover 0 1 1", "cover 0 0 x", "pref 2 0 off", "pref 0 0", "pref 0 0 maybe", "pref 0 0 want 1"] {
+        assert wrong_line("${base}${bad}\n") == 4
+    }
+    assert wrong_line("${base}cover 0 0 1\ncover 1 0 1\ncover 0 0 1\n") == 6
+    assert wrong_line("${base}cover 0 0 1\nshift late 840 1320\n") == 5
+    assert wrong_line("${base}pref 0 0 off\npref 0 0 off\n") == 5
+}
+
+test "a parse error says what is wrong" {
+    let problem = try { let _ = parse_roster("roster 2 7\npref 1 9 off\n")?; "" } catch { RosterError { problem, .. } => problem }
+    assert problem == "pref: day 9 is not less than 7"
+}
