@@ -1,0 +1,194 @@
+// Model checking of the calls on one `Solver`. The model keeps the set of assignments that obey all
+// constraints so far. The test makes every sequence of up to `MOST_CALLS` calls, and after each call
+// compares the assignments that the solver still permits with this set.
+namespace satsolver
+
+const VARS: u64 = 3
+const MOST_CALLS: u64 = 5
+
+enum Rule { Clause { lits: Vec<u32> }, Linear { c: AtMost } }
+
+/// Some sets of these rules have no solution, but the solver needs a conflict to find that.
+fn rules() -> Vec<Rule> {
+    [
+        .Clause { lits: [0u32, 2] },
+        .Clause { lits: [0u32, 3] },
+        .Clause { lits: [1u32, 2] },
+        .Clause { lits: [1u32, 3, 4] },
+        .Clause { lits: [5u32] },
+        .Linear { c: AtMost { lits: [0u32, 2, 4], weights: [1u32, 1, 1], bound: 1 } },
+        .Linear { c: AtMost { lits: [1u32, 3, 5], weights: [1u32, 1, 1], bound: 1 } },
+        .Linear { c: AtMost { lits: [0u32, 3, 4], weights: [2u32, 1, 1], bound: 2 } },
+    ]
+}
+
+fn assignment(bits: u64) -> Vec<bool> {
+    [((bits >> v) & 1) == 1 for v in 0..VARS]
+}
+
+fn Rule.holds(r: Rule, model: Vec<bool>) -> bool {
+    match r {
+        .Clause { lits } => {
+            for l in lits {
+                if model[(l >> 1).to_u64()] == ((l & 1) == 0) {
+                    return true
+                }
+            }
+            false
+        },
+        .Linear { c } => c.holds(model),
+    }
+}
+
+@derive(Copy, Eq, Hash)
+enum Call {
+    /// Adds a rule, after a `reset` if the solver has searched.
+    Add { rule: u64 },
+    /// Searches until there is an answer.
+    Solve,
+    /// Searches until the first conflict, or until there is an answer.
+    SolveBriefly,
+}
+
+@derive(Copy, Eq, Hash)
+enum Outcome { None, Sat, Unsat, Brief, Wrong }
+
+/// `left` has one bit for each assignment that is still possible. `calls` keeps different sequences
+/// apart, because the solver can have different learned clauses for the same set of assignments.
+@derive(Eq, Hash)
+struct Seen { left: u64, answer: Outcome, calls: Vec<Call> }
+
+struct Constraints { rules: Vec<Rule> }
+
+impl verify.Model<Seen, Call> for Constraints {
+    fn init(_m: Self, mut out: Vec<Seen>) {
+        out.push(Seen { left: (1u64 << (1u64 << VARS)) - 1, answer: .None, calls: [] })
+    }
+
+    fn actions(m: Self, s: Seen, mut out: Vec<Call>) {
+        if s.calls.len() < MOST_CALLS {
+            for rule in 0..m.rules.len() {
+                out.push(.Add { rule })
+            }
+            out.push(.Solve)
+            out.push(.SolveBriefly)
+        }
+    }
+
+    fn step(m: Self, s: Seen, a: Call) -> Option<Seen> {
+        let next = s.clone()
+        next.calls.push(a)
+        match a {
+            .Add { rule } => {
+                next.answer = .None
+                for bits in 0..(1u64 << VARS) {
+                    if !m.rules[rule].holds(assignment(bits)) {
+                        next.left = next.left & ~(1u64 << bits)
+                    }
+                }
+            },
+            .Solve => next.answer = if s.left == 0 { .Unsat } else { .Sat },
+            .SolveBriefly => next.answer = .Brief,
+        }
+        .Some(next)
+    }
+}
+
+impl verify.Named<Call> for Constraints {
+    fn action_name(_m: Self, a: Call) -> str {
+        match a {
+            .Add { rule } => "add rule ${rule}",
+            .Solve => "solve",
+            .SolveBriefly => "solve briefly",
+        }
+    }
+}
+
+/// The real solver, and what it did. `conflicts` and `unknown` count over all sequences.
+struct Driven { rules: Vec<Rule>, s: Solver, answer: Outcome, calls: Vec<Call>, conflicts: u64, unknown: u64 }
+
+/// The assignments that the solver permits, from a search for each one on a copy of the solver.
+fn permitted(s: Solver) -> u64 {
+    let left: u64 = 0
+    for bits in 0..(1u64 << VARS) {
+        let t = s.clone()
+        t.reset()
+        for v in 0..VARS {
+            t.add_clause([(v * 2 + 1 - ((bits >> v) & 1)).to_u32()])
+        }
+        if t.solve(std.u64.MAX) == Status.Sat {
+            left = left | (1u64 << bits)
+        }
+    }
+    left
+}
+
+/// The answer, or `Wrong` if the solver's assignment is not one of the assignments that it permits.
+fn Driven.checked(d: Driven, status: Status) -> Outcome {
+    match status {
+        .Unsat => .Unsat,
+        .Unknown => .Brief,
+        .Sat => {
+            let bits: u64 = 0
+            for v in 0..VARS {
+                if d.s.is_true((v * 2).to_u32()) {
+                    bits = bits | (1u64 << v)
+                }
+            }
+            if ((permitted(d.s) >> bits) & 1) == 1 { .Sat } else { .Wrong }
+        },
+    }
+}
+
+impl verify.Sut<Seen, Call> for Driven {
+    fn reset(mut d: Self) {
+        d.s = Solver.new(VARS)
+        d.answer = .None
+        d.calls = []
+    }
+
+    fn apply(mut d: Self, a: Call) fails { verify.Refused } {
+        let before = d.s.stats.conflicts
+        match a {
+            .Add { rule } => {
+                if d.answer != .None {
+                    d.s.reset()
+                }
+                match d.rules[rule] {
+                    .Clause { lits } => d.s.add_clause(lits),
+                    .Linear { c } => d.s.add_at_most(c.lits, c.weights, c.bound),
+                }
+                d.answer = .None
+            },
+            .Solve => {
+                let status = d.s.solve(std.u64.MAX)
+                d.answer = if status == Status.Unknown { .Wrong } else { d.checked(status) }
+            },
+            .SolveBriefly => {
+                let status = d.s.solve(before + 1)
+                let answer = d.checked(status)
+                // An early stop is correct, and so is an answer that agrees with the solver's constraints.
+                let agrees = status != Status.Unsat || permitted(d.s) == 0
+                d.answer = if answer == .Wrong || !agrees { .Wrong } else { .Brief }
+                if status == Status.Unknown {
+                    d.unknown += 1
+                }
+            },
+        }
+        d.conflicts += d.s.stats.conflicts - before
+        d.calls.push(a)
+    }
+
+    fn observe(d: Self) -> Seen {
+        Seen { left: permitted(d.s), answer: d.answer, calls: d.calls.clone() }
+    }
+}
+
+test "every short sequence of calls gives the right answers" {
+    let sp = verify.spec<Constraints, Seen, Call>(Constraints { rules: rules() })
+    let space = sp.explore(.{ name: "solver calls" })
+    let d = Driven { rules: rules(), s: Solver.new(VARS), answer: .None, calls: [], conflicts: 0, unknown: 0 }
+    sp.conform(space, mut d, .{ name: "solver calls" })
+    // Without conflicts and early stops, the sequences would test little of the search.
+    assert d.conflicts > 1000 && d.unknown > 1000
+}
