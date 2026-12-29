@@ -76,7 +76,9 @@ flowchart LR
 | `literal.blood` | Helpers for literals, clauses in the arena and sort keys |
 | `simplify.blood` | Subsumption, variable elimination, equivalent literals |
 | `probe.blood` | Probing: assumes each variable both ways and keeps what must follow |
-| `solver.blood` | Conflict-driven clause learning, restarts, clause deletion, vivification |
+| `solver.blood` | Conflict-driven clause learning, restarts, clause deletion |
+| `subsume.blood` | Subsumption and strengthening of clauses during the search |
+| `vivify.blood` | Vivification: shortens clauses by propagation |
 | `walk.blood` | Local search that improves the initial values for the search |
 | `linear.blood` | Native counting constraints for the search |
 | `solve.blood` | `solve` function, which simplifies and then searches |
