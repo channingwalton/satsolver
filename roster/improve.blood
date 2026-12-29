@@ -60,19 +60,30 @@ pub fn Improver.score(m: Improver) -> Score {
     s
 }
 
+/// What one round must improve.
+@derive(Copy)
+enum Goal {
+    /// The total must decrease.
+    LowerTotal
+    /// Somebody with the highest count must get a lower count. The total can increase by `extra`.
+    LowerWorst { extra: u64 }
+}
+
+/// The search for a better block, and the literals of all broken preferences in it.
+struct BlockSearch { solver: satsolver.Solver, broken: Vec<u32> }
+
 /// Chooses the days at random, and prefers people with a broken preference on these days.
-fn Improver.choose(mut m: Improver, r: Roster, shape: Shape, balance: bool, worst: u64) -> Block {
+fn Improver.choose(mut m: Improver, r: Roster, shape: Shape, goal: Goal, worst: u64) -> Block {
     let from = m.dice.below(r.days - shape.days + 1)
     let to = from + shape.days
     let keyed: Vec<u64> = []
     for p in 0..r.people {
-        let key = m.dice.below(1000)
-        for d in from..to {
-            if r.breaks(p, d, m.plan[p * r.days + d].to_u64()) {
-                // A balance round needs one person with too many, and others who can take one more.
-                key += if !balance { 300u64 } else if m.counts[p] == worst { 1000u64 } else { 0u64 }
-            }
+        let weight = match goal {
+            .LowerTotal => 300u64,
+            // This needs one person with too many, and others who can take one more.
+            .LowerWorst(_) => if m.counts[p] == worst { 1000u64 } else { 0u64 },
         }
+        let key = m.dice.below(1000) + weight * m.broken_between(r, p, from, to)
         keyed.push((key << 32) | p)
     }
     keyed.sort_unstable()
@@ -80,86 +91,126 @@ fn Improver.choose(mut m: Improver, r: Roster, shape: Shape, balance: bool, wors
     r.block([keyed[i] & 4294967295 for i in 0..shape.people], from, to)
 }
 
-/// Tries one block of the shape `at`. With `balance`, somebody with the highest count must get a
-/// lower count, and the total can increase by `extra`. Without it, the total must decrease.
-fn Improver.round(mut m: Improver, r: Roster, at: u64, balance: bool, extra: u64, conflicts: u64) -> bool {
-    m.rounds += 1
-    let before = m.score()
-    let b = m.choose(r, m.shapes[at], balance, before.worst)
-    let n = b.people.len()
-    let inside: u64 = 0
-    let victim = n
-    let old: Vec<u64> = []
-    for i in 0..n {
-        let p = b.people[i]
-        let count: u64 = 0
-        for d in b.from..b.to {
-            if r.breaks(p, d, m.plan[p * r.days + d].to_u64()) {
-                count += 1
-            }
+/// The number of broken preferences of this person on the days `from..to` of the current plan.
+fn Improver.broken_between(m: Improver, r: Roster, person: u64, from: u64, to: u64) -> u64 {
+    let count: u64 = 0
+    for d in from..to {
+        if r.breaks(person, d, m.plan[person * r.days + d].to_u64()) {
+            count += 1
         }
-        if victim == n && count > 0 && m.counts[p] == before.worst {
-            victim = i
-        }
-        old.push(count)
-        inside += count
     }
-    if inside == 0 || (balance && victim == n) {
+    count
+}
+
+/// Tries one block of the shape `at`. Reports whether the search found a plan that reaches the goal.
+fn Improver.round(mut m: Improver, r: Roster, at: u64, goal: Goal, conflicts: u64) -> bool {
+    m.rounds += 1
+    let worst = m.score().worst
+    let b = m.choose(r, m.shapes[at], goal, worst)
+    let old = [m.broken_between(r, p, b.from, b.to) for p in b.people]
+    let .Some(caps) = m.caps(b, old, goal, worst) else {
         return false
     }
-    let s = r.block_solver(b, m.plan)
-    let all: Vec<u32> = []
-    for i in 0..n {
-        let mine = r.broken(b, i)
-        // Nobody can go above the highest count. In a balance round, nobody can newly reach it.
-        let outside = m.counts[b.people[i]] - old[i]
-        let cap = if balance && (i == victim || m.counts[b.people[i]] < before.worst) { before.worst - 1 } else { before.worst }
-        s.add_at_most_count(mine, cap - outside)
-        for l in mine {
-            all.push(l)
+    let inside: u64 = 0
+    for n in old {
+        inside += n
+    }
+    let search = m.block_search(r, b, caps)
+    search.solver.add_at_most_count(search.broken, match goal { .LowerTotal => inside - 1, .LowerWorst { extra } => inside + extra })
+    if !m.descend(r, b, mut search, conflicts) {
+        return false
+    }
+    for i in 0..b.people.len() {
+        let p = b.people[i]
+        m.counts[p] = m.counts[p] - old[i] + m.broken_between(r, p, b.from, b.to)
+    }
+    m.keep_best()
+    true
+}
+
+/// The highest permitted number of broken preferences in the block for each of its people, who have
+/// `old` now. The result is `None` if the block cannot reach the goal.
+fn Improver.caps(m: Improver, b: Block, old: Vec<u64>, goal: Goal, worst: u64) -> Option<Vec<u64>> {
+    // Nobody can go above the highest count.
+    let caps = [worst + old[i] - m.counts[b.people[i]] for i in 0..old.len()]
+    match goal {
+        .LowerTotal => if (old.all { n => n == 0 }) { .None } else { .Some(caps) }
+        .LowerWorst(_) => m.lower_caps(b, old, move caps, worst)
+    }
+}
+
+/// Lowers the caps so that one person leaves the highest count, and nobody can newly reach it. The
+/// result is `None` if nobody with the highest count has a broken preference in the block.
+fn Improver.lower_caps(m: Improver, b: Block, old: Vec<u64>, move caps: Vec<u64>, worst: u64) -> Option<Vec<u64>> {
+    let victims = [i for i in 0..old.len() if old[i] > 0 && m.counts[b.people[i]] == worst]
+    if victims.len() == 0 {
+        return .None
+    }
+    for i in 0..old.len() {
+        if i == victims[0] || m.counts[b.people[i]] < worst {
+            caps[i] -= 1
         }
-        // The search starts near the current roster.
+    }
+    .Some(caps)
+}
+
+/// Builds the search for the block with these caps. It starts near the current plan.
+fn Improver.block_search(m: Improver, r: Roster, b: Block, caps: Vec<u64>) -> BlockSearch {
+    let s = r.block_solver(b, m.plan)
+    let broken: Vec<u32> = []
+    for i in 0..b.people.len() {
+        let mine = r.broken(b, i)
+        s.add_at_most_count(mine, caps[i])
+        for l in mine {
+            broken.push(l)
+        }
         for d in b.from..b.to {
-            for k in 0..r.shifts.len() + 1 {
-                let now = m.plan[b.people[i] * r.days + d].to_u64() == k
-                s.prefer(r.lit(b, i, d, k) ^ (if now { 0u32 } else { 1u32 }))
+            let now = m.plan[b.people[i] * r.days + d].to_u64()
+            for k in 0..r.day_off() + 1 {
+                s.prefer(r.lit(b, i, d, k) ^ (if k == now { 0u32 } else { 1u32 }))
             }
         }
     }
-    s.add_at_most_count(all, if balance { inside + extra } else { inside - 1 })
+    BlockSearch { solver: move s, broken: move broken }
+}
+
+/// Stores each plan that the search finds, and asks for a lower total each time. Reports whether it
+/// found one.
+fn Improver.descend(mut m: Improver, r: Roster, b: Block, mut search: BlockSearch, conflicts: u64) -> bool {
     let found = false
-    while s.solve(s.stats.conflicts + conflicts) == satsolver.Status.Sat {
+    while search.solver.solve(search.solver.stats.conflicts + conflicts) == satsolver.Status.Sat {
         found = true
-        r.store(s, b, mut m.plan)
-        let now: u64 = 0
-        for l in all {
-            if s.is_true(l) {
-                now += 1
-            }
-        }
+        r.store(search.solver, b, mut m.plan)
+        let now = [l for l in search.broken if search.solver.is_true(l)].len()
         if now == 0 {
             break
         }
-        s.reset()
-        s.add_at_most_count(all, now - 1)
-    }
-    if found {
-        for i in 0..n {
-            let p = b.people[i]
-            m.counts[p] -= old[i]
-            for d in b.from..b.to {
-                if r.breaks(p, d, m.plan[p * r.days + d].to_u64()) {
-                    m.counts[p] += 1
-                }
-            }
-        }
-        let score = m.score()
-        if score.better(m.best_score) && score.total <= m.most_total {
-            m.best_score = score
-            m.best = m.plan.clone()
-        }
+        search.solver.reset()
+        search.solver.add_at_most_count(search.broken, now - 1)
     }
     found
+}
+
+/// Records the current plan if it is better than the best one, and within the limit on the total.
+fn Improver.keep_best(mut m: Improver) {
+    let score = m.score()
+    if score.better(m.best_score) && score.total <= m.most_total {
+        m.best_score = score
+        m.best = m.plan.clone()
+    }
+}
+
+/// Chooses a shape: usually the one with the best recent rate, sometimes a random one.
+fn Improver.choose_shape(mut m: Improver) -> u64 {
+    let at = m.dice.below(m.shapes.len())
+    if m.dice.below(100) < 70 {
+        for i in 0..m.shapes.len() {
+            if m.shapes[i].rate > m.shapes[at].rate {
+                at = i
+            }
+        }
+    }
+    at
 }
 
 /// Improves the plan until the time `deadline`, in nanoseconds. Calls `report` for each new best.
@@ -172,23 +223,15 @@ pub fn Improver.run(mut m: Improver, r: Roster, deadline: u64, report: Score -> 
             break
         }
         turn += 1
-        // Usually the shape with the best recent rate, sometimes a random one.
-        let at = m.dice.below(m.shapes.len())
-        if m.dice.below(100) < 70 {
-            for i in 0..m.shapes.len() {
-                if m.shapes[i].rate > m.shapes[at].rate {
-                    at = i
-                }
-            }
-        }
-        let balance = turn % 3 == 0
-        // Without recent progress, some balance rounds can pay with a higher total.
+        let at = m.choose_shape()
+        // Without recent progress, some rounds can pay with a higher total.
         let extra = if quiet > 200 && turn % 4 == 0 { 1 + m.dice.below(2) } else { 0u64 }
+        let goal: Goal = if turn % 3 == 0 { .LowerWorst { extra } } else { .LowerTotal }
         let before = m.score().total
         let best = m.best_score
-        let _ = m.round(r, at, balance, extra, 1000)
+        let _ = m.round(r, at, goal, 1000)
         quiet += 1
-        if !balance {
+        if goal is .LowerTotal {
             let gain = (before - m.score().total).to_f64()
             let rate = gain * 1.0e9 / (std.perf.now_ns() - start).to_f64()
             m.shapes[at].tried += 1

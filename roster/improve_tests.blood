@@ -65,6 +65,11 @@ fn random_long_roster(mut r: Rng, days: u64) -> Roster {
     move x
 }
 
+/// The goal of round `k` in a test: each third round lowers the highest count.
+fn goal_of(k: u64, extra: u64) -> Goal {
+    if k % 3 == 0 { .LowerWorst { extra } } else { .LowerTotal }
+}
+
 /// Checks a whole plan with the constraints of the full model.
 fn obeys(r: Roster, plan: Vec<u8>) -> bool {
     let b = r.whole()
@@ -92,7 +97,7 @@ test "improvement keeps the roster valid and the counts correct" {
         let m = Improver.new(x, x.plan(s), round + 1)
         let score = m.score()
         for k in 0..150u64 {
-            let _ = m.round(x, k % m.shapes.len(), k % 3 == 0, k % 2, 200)
+            let _ = m.round(x, k % m.shapes.len(), goal_of(k, k % 2), 200)
             assert !score.better(m.best_score)
             score = m.best_score
         }
@@ -111,7 +116,7 @@ test "improvement reaches the proven optimum of small rosters" {
         assert s.solve(std.u64.MAX) == satsolver.Status.Sat
         let m = Improver.new(x, x.plan(s), round + 1)
         for k in 0..600u64 {
-            let _ = m.round(x, k % m.shapes.len(), k % 3 == 0, k % 5, 1000)
+            let _ = m.round(x, k % m.shapes.len(), goal_of(k, k % 5), 1000)
         }
         let score = m.best_score
         assert possible(x, Limits { worst: .Some(score.worst), total: .Some(score.total) })

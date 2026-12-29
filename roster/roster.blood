@@ -13,11 +13,6 @@ pub struct Shift { start: u64, end: u64 }
 @derive(Copy, Eq)
 pub enum Wish { Off, Want { shift: u64 }, Avoid { shift: u64 } }
 
-/// The rules of the Working Time Regulations, or these and the contract of one group of NHS staff.
-/// A resident doctor works at most one weekend in `weekends`.
-@derive(Copy, Eq)
-pub enum Rules { WorkingTime, ResidentDoctor { weekends: u64 }, Consultant, Nurse }
-
 pub struct Roster {
     pub people: u64 = 0
     pub days: u64 = 0
@@ -58,19 +53,13 @@ fn Roster.reach(r: Roster) -> u64 {
 
 /// The number of days for the average of 48 hours a week.
 fn Roster.reference_days(r: Roster) -> u64 {
-    std.num.min(r.days, if r.rules is .ResidentDoctor(_) { DOCTOR_REFERENCE_DAYS } else { REFERENCE_DAYS })
+    std.num.min(r.days, r.rules.reference_days())
 }
 
-/// The number of variables for each person and day. A doctor also has "work on this day", and "work at
-/// this weekend" on each Saturday. A nurse also has the variables of `add_nurse_rest`.
-fn Roster.slots(r: Roster) -> u64 {
-    r.shifts.len() + (match r.rules { .WorkingTime | .Consultant => 2u64, .ResidentDoctor(_) | .Nurse => 4u64 })
-}
-
-/// Reports whether shift `b` starts too soon when it is `gap` days after shift `a`. A day off never
-/// does.
-fn Roster.too_soon(r: Roster, a: u64, b: u64, gap: u64) -> bool {
-    a < r.shifts.len() && b < r.shifts.len() && gap * DAY + r.shifts[b].start < r.shifts[a].end + DAILY_REST
+/// Reports whether shift `b`, `gap` days after shift `a`, starts before `rest` minutes of rest. A day
+/// off never does.
+fn Roster.starts_within(r: Roster, a: u64, b: u64, gap: u64, rest: u64) -> bool {
+    a < r.shifts.len() && b < r.shifts.len() && gap * DAY + r.shifts[b].start < r.shifts[a].end + rest
 }
 
 /// Reports whether shift `a` takes a part of the day that is `gap` days later, or ends so late that
@@ -82,13 +71,13 @@ fn Roster.spoils_rest(r: Roster, a: u64, gap: u64) -> bool {
     r.shifts[a].end > gap * DAY || gap * DAY + r.first_start() < r.shifts[a].end + DAILY_REST
 }
 
-/// Reports whether day `day` counts as weekly rest in the row of `plan` that starts at `base`.
-fn Roster.rested(r: Roster, plan: Vec<u8>, base: u64, day: u64, reach: u64) -> bool {
-    if plan[base + day].to_u64() != r.shifts.len() {
+/// Reports whether this fixed day is a day off that no earlier fixed shift spoils.
+fn Roster.rested(r: Roster, x: Row, day: u64) -> bool {
+    if x.fixed(day) != r.day_off() {
         return false
     }
-    for gap in 1..std.num.min(reach, day) + 1 {
-        if r.spoils_rest(plan[base + day - gap].to_u64(), gap) {
+    for gap in 1..std.num.min(x.reach, day) + 1 {
+        if r.spoils_rest(x.fixed(day - gap), gap) {
             return false
         }
     }
@@ -142,12 +131,7 @@ pub fn Roster.accepts(r: Roster, plan: Vec<u8>, limits: Limits) -> bool {
         if !r.accepts_times(p, plan) {
             return false
         }
-        let accepted = match r.rules {
-            .WorkingTime | .Nurse => true,
-            .ResidentDoctor { weekends } => r.accepts_doctor(p, plan, weekends),
-            .Consultant => r.accepts_consultant(p, plan),
-        }
-        if !accepted {
+        if !r.accepts_group(p, plan) {
             return false
         }
     }
@@ -196,16 +180,9 @@ fn Roster.accepts_times(r: Roster, person: u64, plan: Vec<u8>) -> bool {
         if worked && d < r.days && start < end + DAILY_REST {
             return false
         }
-        // A gap gives one weekly rest for each 24 hours after its first 11 hours. Each rest must be in
-        // one fortnight and counts once, so the earliest fortnight takes only what it needs.
-        // For a nurse, it gives one for each 35 hours.
-        let left = if r.rules == Rules.Nurse {
-            (std.num.max(start, end) - end) / NURSE_REST
-        } else if start > end + DAILY_REST {
-            (start - end - DAILY_REST) / DAY
-        } else {
-            0u64
-        }
+        // Each rest must be in one fortnight and counts once, so the earliest fortnight takes only what
+        // it needs.
+        let left = r.rules.weekly_rests(std.num.max(start, end) - end)
         for w in 0..fortnights {
             let from = std.num.max(end, (w * 14 + 1) * DAY)
             let to = std.num.min(start, (std.num.min(w * 14 + 14, r.days) + 1) * DAY)
@@ -241,8 +218,7 @@ pub struct Block { people: Vec<u64>, from: u64, to: u64, tail: u64 }
 
 fn Roster.block(r: Roster, people: Vec<u64>, from: u64, to: u64) -> Block {
     // The day after the roster is always in the tail. It never counts as rest.
-    // For a nurse, a rest day also decides if the two days after it count.
-    let reach = r.reach() + (if r.rules == Rules.Nurse { 2u64 } else { 0u64 })
+    let reach = r.reach() + r.rules.rest_reach()
     let tail = std.num.min(reach, std.num.max(r.days - to, 1))
     Block { people: people.clone(), from, to, tail }
 }
@@ -251,10 +227,9 @@ pub fn Roster.whole(r: Roster) -> Block {
     r.block([p for p in 0..r.people], 0, r.days)
 }
 
-/// The literal for "person `i` of the block works this shift on this day". Shift `shifts.len()` is
-/// a day off, and `shifts.len() + 1` is a free day that counts as weekly rest.
-fn Roster.lit(r: Roster, b: Block, i: u64, day: u64, shift: u64) -> u32 {
-    (((i * (b.to - b.from + b.tail) + day - b.from) * r.slots() + shift) * 2).to_u32()
+/// The literal of a slot for person `i` of the block on this day.
+fn Roster.lit(r: Roster, b: Block, i: u64, day: u64, slot: u64) -> u32 {
+    (((i * (b.to - b.from + b.tail) + day - b.from) * r.slots() + slot) * 2).to_u32()
 }
 
 /// The literals that are true when person `i` of the block has a broken preference in the block.
@@ -263,7 +238,7 @@ fn Roster.broken(r: Roster, b: Block, i: u64) -> Vec<u32> {
     for d in b.from..b.to {
         match r.wishes[b.people[i] * r.days + d] {
             .None => {}
-            .Some(.Off) => out.push(r.lit(b, i, d, r.shifts.len()) ^ 1)
+            .Some(.Off) => out.push(r.lit(b, i, d, r.day_off()) ^ 1)
             .Some(.Want { shift }) => out.push(r.lit(b, i, d, shift) ^ 1)
             .Some(.Avoid { shift }) => out.push(r.lit(b, i, d, shift))
         }
@@ -274,160 +249,151 @@ fn Roster.broken(r: Roster, b: Block, i: u64) -> Vec<u32> {
 /// Builds the search for the rosters that obey the rules and agree with `plan` outside the block.
 /// `plan` has one shift for each cell, at `person * days + day`. The whole roster ignores `plan`.
 fn Roster.block_solver(r: Roster, b: Block, plan: Vec<u8>) -> satsolver.Solver {
-    let kinds = r.shifts.len()
-    let n = b.people.len()
     let slots = r.slots()
-    let nvars = n * (b.to - b.from + b.tail) * slots
+    let nvars = b.people.len() * (b.to - b.from + b.tail) * slots
     let s = satsolver.Solver.new(nvars)
     // Most people do not work most shifts, so "no" is the better first guess.
     for v in 0..nvars {
         let k = v % slots
-        let likely = k == kinds || k == kinds + 1 || (k == kinds + 2 && r.rules == Rules.Nurse)
+        let likely = k == r.day_off() || k == r.counted_slot() || k == r.rest_day_slot()
         s.prefer((v * 2).to_u32() + (if likely { 0u32 } else { 1u32 }))
     }
-    let inside: Vec<bool> = Vec.filled(r.people, false)
-    for p in b.people {
-        inside[p] = true
-    }
-    let row: Vec<u32> = []
-    for d in b.from..b.to {
-        for k in 0..kinds {
-            let need = r.cover[d * kinds + k]
-            if n < r.people {
-                for p in 0..r.people {
-                    if !inside[p] && plan[p * r.days + d].to_u64() == k {
-                        need -= 1
-                    }
-                }
-            }
-            row.clear()
-            for i in 0..n {
-                row.push(r.lit(b, i, d, k))
-            }
-            s.add_at_most_count(row, need)
-            s.add_at_least_count(row, need)
-        }
-    }
-    for i in 0..n {
-        r.add_person(mut s, b, i, plan)
+    r.add_cover(mut s, b, plan)
+    for i in 0..b.people.len() {
+        r.add_person(mut s, r.row(b, i, plan))
     }
     s
 }
 
-/// The rules for person `i` of the block.
-fn Roster.add_person(r: Roster, mut s: satsolver.Solver, b: Block, i: u64, plan: Vec<u8>) {
-    let kinds = r.shifts.len()
-    let base = b.people[i] * r.days
-    let reach = std.num.min(r.reach(), r.days)
-    let row: Vec<u32> = []
+/// The number of people for each day and shift of the block.
+fn Roster.add_cover(r: Roster, mut s: satsolver.Solver, b: Block, plan: Vec<u8>) {
+    let inside: Vec<bool> = Vec.filled(r.people, false)
+    for p in b.people {
+        inside[p] = true
+    }
+    let outside = [p for p in 0..r.people if !inside[p]]
     for d in b.from..b.to {
-        row.clear()
-        for k in 0..kinds + 1 {
-            row.push(r.lit(b, i, d, k))
-        }
-        s.add_clause(row)
-        for x in 0..kinds + 1 {
-            for y in 0..x {
-                s.add_clause([r.lit(b, i, d, x) ^ 1, r.lit(b, i, d, y) ^ 1])
+        for k in 0..r.shifts.len() {
+            let need = r.cover[d * r.shifts.len() + k]
+            for p in outside {
+                if plan[p * r.days + d].to_u64() == k {
+                    need -= 1
+                }
             }
-            for gap in 1..reach + 1 {
-                if d < b.from + gap && d >= gap && r.too_soon(plan[base + d - gap].to_u64(), x, gap) {
-                    s.add_clause([r.lit(b, i, d, x) ^ 1])
-                }
-                if d + gap >= b.to && d + gap < r.days && r.too_soon(x, plan[base + d + gap].to_u64(), gap) {
-                    s.add_clause([r.lit(b, i, d, x) ^ 1])
-                }
-                if d + gap < b.to {
-                    for y in 0..kinds {
-                        if r.too_soon(x, y, gap) {
-                            s.add_clause([r.lit(b, i, d, x) ^ 1, r.lit(b, i, d + gap, y) ^ 1])
-                        }
-                    }
-                }
+            let lits: Vec<u32> = [r.lit(b, i, d, k) for i in 0..b.people.len()]
+            s.add_at_most_count(lits, need)
+            s.add_at_least_count(lits, need)
+        }
+    }
+}
+
+/// The rules for one person.
+fn Roster.add_person(r: Roster, mut s: satsolver.Solver, x: Row) {
+    for d in x.from..x.to {
+        s.add_clause([x.lit(d, k) for k in 0..r.day_off() + 1])
+        for k in 0..r.day_off() + 1 {
+            for other in 0..k {
+                s.add_clause([x.lit(d, k) ^ 1, x.lit(d, other) ^ 1])
+            }
+            r.add_daily_rest(mut s, x, d, k)
+        }
+    }
+    for d in x.from..x.end {
+        r.add_rest_day(mut s, x, d)
+    }
+    r.add_weekly_rest(mut s, x)
+    r.add_hours(mut s, x)
+    r.add_group_rules(mut s, x)
+}
+
+/// The 11 hours of rest between this shift on this day and the shifts near it.
+fn Roster.add_daily_rest(r: Roster, mut s: satsolver.Solver, x: Row, day: u64, shift: u64) {
+    let works = x.lit(day, shift)
+    for gap in 1..x.reach + 1 {
+        // An open day before this one adds the same rule itself.
+        if day >= gap && !x.is_open(day - gap) && r.starts_within(x.fixed(day - gap), shift, gap, DAILY_REST) {
+            s.add_clause([works ^ 1])
+        }
+        if day + gap >= r.days {
+            continue
+        }
+        for next in 0..r.shifts.len() {
+            if r.starts_within(shift, next, gap, DAILY_REST) {
+                add_known_clause(mut s, [works ^ 1, x.known(day + gap, next) ^ 1])
             }
         }
     }
-    let rest_slot = if r.rules == Rules.Nurse { kinds + 2 } else { kinds + 1 }
-    // The days of the tail are fixed, but a shift in the block can stop them from being weekly rest.
-    for d in b.from..b.to + b.tail {
-        let rest = r.lit(b, i, d, rest_slot)
-        if d < b.to {
-            s.add_clause([rest ^ 1, r.lit(b, i, d, kinds)])
-        } else {
-            for k in 0..kinds + 1 {
-                s.add_clause([r.lit(b, i, d, k) ^ 1])
-            }
-            if d == r.days || plan[base + d].to_u64() != kinds {
-                s.add_clause([rest ^ 1])
-            }
+}
+
+/// Permits the literal "this is a rest day" only on a day off that no earlier shift spoils.
+fn Roster.add_rest_day(r: Roster, mut s: satsolver.Solver, x: Row, day: u64) {
+    let rest = x.lit(day, r.rest_day_slot())
+    if x.is_open(day) {
+        s.add_clause([rest ^ 1, x.lit(day, r.day_off())])
+    } else {
+        // The days of the tail are fixed, but a shift in the block can stop them from being weekly rest.
+        for k in 0..r.day_off() + 1 {
+            s.add_clause([x.lit(day, k) ^ 1])
         }
-        for gap in 1..std.num.min(reach, d) + 1 {
-            let before = d - gap
-            for k in 0..kinds {
-                if !r.spoils_rest(k, gap) {
-                    continue
-                }
-                if before >= b.from && before < b.to {
-                    s.add_clause([rest ^ 1, r.lit(b, i, before, k) ^ 1])
-                } else if plan[base + before].to_u64() == k {
-                    s.add_clause([rest ^ 1])
-                }
+        if day == r.days || x.fixed(day) != r.day_off() {
+            s.add_clause([rest ^ 1])
+        }
+    }
+    for gap in 1..std.num.min(x.reach, day) + 1 {
+        for k in 0..r.shifts.len() {
+            if r.spoils_rest(k, gap) {
+                add_known_clause(mut s, [rest ^ 1, x.known(day - gap, k) ^ 1])
             }
         }
     }
-    // One weekly rest in a last single week, and two in each fortnight.
-    let from = b.from / 14 * 14
-    while from < std.num.min(b.to + b.tail, r.days) {
+}
+
+/// One weekly rest in a last single week, and two in each fortnight.
+fn Roster.add_weekly_rest(r: Roster, mut s: satsolver.Solver, x: Row) {
+    let from = x.from / 14 * 14
+    while from < std.num.min(x.end, r.days) {
         let to = std.num.min(from + 14, r.days)
         let need = (to - from) / 7
-        row.clear()
+        let lits: Vec<u32> = []
         for d in from..to {
-            if d >= b.from && d < b.to + b.tail {
-                row.push(r.lit(b, i, d, kinds + 1))
-            } else if need > 0 && (if r.rules == Rules.Nurse { r.nurse_rested(plan, base, d, reach) } else { r.rested(plan, base, d, reach) }) {
+            if d >= x.from && d < x.end {
+                lits.push(x.lit(d, r.counted_slot()))
+            } else if need > 0 && r.counts_as_rest(x, d) {
                 need -= 1
             }
         }
-        s.add_at_least_count(row, need)
+        s.add_at_least_count(lits, need)
         from = to
-    }
-    r.add_hours(mut s, b, i, plan)
-    match r.rules {
-        .WorkingTime => {}
-        .ResidentDoctor { weekends } => r.add_doctor(mut s, b, i, plan, weekends)
-        .Consultant => r.add_consultant(mut s, b, i)
-        .Nurse => r.add_nurse_rest(mut s, b, i, plan, reach)
     }
 }
 
 /// At most 48 hours a week on average, in each reference period.
-fn Roster.add_hours(r: Roster, mut s: satsolver.Solver, b: Block, i: u64, plan: Vec<u8>) {
-    let base = b.people[i] * r.days
+fn Roster.add_hours(r: Roster, mut s: satsolver.Solver, x: Row) {
     // The minutes of the fixed days before each day.
     let fixed: Vec<u64> = [0u64]
     for d in 0..r.days {
-        let m = if d >= b.from && d < b.to { 0u64 } else { r.minutes(plan[base + d].to_u64()) }
+        let m = if x.is_open(d) { 0u64 } else { r.minutes(x.fixed(d)) }
         fixed.push(fixed[d] + m)
     }
     let span = r.reference_days()
     let limit = span * WEEKLY_LIMIT / 7
     let used: u64 = 0
     for a in 0..r.days - span + 1 {
-        let from = std.num.max(a, b.from)
-        let to = std.num.min(a + span, b.to)
+        let from = std.num.max(a, x.from)
+        let to = std.num.min(a + span, x.to)
         if from >= to {
             continue
         }
         used = std.num.max(used, fixed[a + span] - fixed[a])
         // The next period can have the same free days. Only the largest fixed part matters.
-        if a + span < r.days && std.num.max(a + 1, b.from) == from && std.num.min(a + 1 + span, b.to) == to {
+        if a + span < r.days && std.num.max(a + 1, x.from) == from && std.num.min(a + 1 + span, x.to) == to {
             continue
         }
         let lits: Vec<u32> = []
         let minutes: Vec<u32> = []
         for d in from..to {
             for k in 0..r.shifts.len() {
-                lits.push(r.lit(b, i, d, k))
+                lits.push(x.lit(d, k))
                 minutes.push(r.minutes(k).to_u32())
             }
         }

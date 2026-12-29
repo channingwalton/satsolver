@@ -145,7 +145,7 @@ test "improvement keeps the limit on the total" {
             m.most_total = 2
         }
         for k in 0..300u64 {
-            let _ = m.round(r, k % m.shapes.len(), k % 3 == 0, 1, 1000)
+            let _ = m.round(r, k % m.shapes.len(), goal_of(k, 1), 1000)
         }
         // Without the limit, a total of 3 gives a lower highest count.
         assert m.best_score == (if limited { Score { worst: 2, total: 2 } } else { Score { worst: 1, total: 3 } })

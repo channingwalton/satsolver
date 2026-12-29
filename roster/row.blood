@@ -1,0 +1,80 @@
+// One person of a block: the literals for the days that a search can change, and the plan for the others.
+namespace roster
+
+/// Literals for facts that the block does not change. Each is the opposite of the other.
+const YES: u32 = 4294967295
+const NO: u32 = 4294967294
+
+struct Row {
+    person: u64
+    /// The search can change the days `from..to`. The days `to..end` are the tail of the block.
+    from: u64
+    to: u64
+    end: u64
+    /// The literal of slot 0 on day `from`.
+    first: u32
+    slots: u64
+    /// The number of days after a shift that it can affect, as in `Roster.reach`.
+    reach: u64
+    /// The shift of each day before the search. Empty if the search can change all days.
+    plan: Vec<u8>
+}
+
+/// The row of person `i` of the block. `plan` is for all people, and is empty for the whole roster.
+fn Roster.row(r: Roster, b: Block, i: u64, plan: Vec<u8>) -> Row {
+    let person = b.people[i]
+    let mine: Vec<u8> = if plan.len() == 0 { [] } else { [plan[person * r.days + d] for d in 0..r.days] }
+    Row { person, from: b.from, to: b.to, end: b.to + b.tail, first: r.lit(b, i, b.from, 0), slots: r.slots(), reach: std.num.min(r.reach(), r.days), plan: mine }
+}
+
+/// Reports whether the search can change this day.
+fn Row.is_open(x: Row, day: u64) -> bool {
+    day >= x.from && day < x.to
+}
+
+/// The literal of a slot on a day of the block or of its tail.
+fn Row.lit(x: Row, day: u64, slot: u64) -> u32 {
+    x.first + (((day - x.from) * x.slots + slot) * 2).to_u32()
+}
+
+/// The shift on a day that the search cannot change.
+fn Row.fixed(x: Row, day: u64) -> u64 {
+    x.plan[day].to_u64()
+}
+
+/// The literal for "this person works this shift on this day", also outside the block.
+fn Row.known(x: Row, day: u64, shift: u64) -> u32 {
+    if x.is_open(day) { x.lit(day, shift) } else if x.fixed(day) == shift { YES } else { NO }
+}
+
+/// Adds a clause that can contain `YES` and `NO`.
+fn add_known_clause(mut s: satsolver.Solver, lits: Vec<u32>) {
+    let open: Vec<u32> = []
+    for l in lits {
+        if l == YES {
+            return
+        }
+        if l != NO {
+            open.push(l)
+        }
+    }
+    s.add_clause(open)
+}
+
+/// Adds the constraint that at most `bound` of the literals are true. They can contain `YES` and `NO`.
+fn add_known_at_most(mut s: satsolver.Solver, lits: Vec<u32>, bound: u64) {
+    let open: Vec<u32> = []
+    let left = bound
+    for l in lits {
+        if l == YES {
+            if left == 0 {
+                s.add_clause([])
+                return
+            }
+            left -= 1
+        } else if l != NO {
+            open.push(l)
+        }
+    }
+    s.add_at_most_count(open, left)
+}
