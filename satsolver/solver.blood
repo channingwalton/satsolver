@@ -36,6 +36,10 @@ const USED_ONE: u32 = 4
 const USED_MASK: u32 = 12
 const VIVIFIED: u32 = 16
 const GLUE_SHIFT: u32 = 5
+// Learnt clauses up to this glue stay for longer, and simplification reads them.
+const USEFUL_GLUE: u32 = 6
+// Clauses with a higher glue have the same rank. The value fits the 12 bits that `reduce` has for it.
+const MOST_RANKED_GLUE: u32 = 4095
 
 const SEEN: u8 = 1
 const REMOVABLE: u8 = 2
@@ -317,7 +321,7 @@ fn Solver.alloc(mut s: Solver, lits: [u32], learnt: bool, glue: u32) -> u32 {
     s.arena.push(lits.len().to_u32())
     let meta = glue << GLUE_SHIFT
     if learnt {
-        meta = meta | LEARNT | (if glue <= 6 { USED_ONE * 2 } else { 0u32 })
+        meta = meta | LEARNT | first_use(glue)
     }
     s.arena.push(meta)
     s.arena.push(2)
@@ -363,11 +367,31 @@ pub fn Solver.add_clause(mut s: Solver, input: [u32]) {
     }
 }
 
+/// Replaces `c` by the shorter clause `kept`, at level zero. No literal of `kept` has a value.
+/// Returns the new clause, or `NONE` if `kept` is a unit or is empty.
+fn Solver.replace_clause(mut s: Solver, c: u32, kept: Vec<u32>) -> u32 {
+    s.delete(c)
+    let meta = s.arena[c.to_u64() + 1]
+    if kept.len() == 0 {
+        s.ok = false
+        return NONE
+    }
+    if kept.len() == 1 {
+        s.assign(kept[0], NONE)
+        s.ok = s.propagate() == NONE
+        return NONE
+    }
+    let glue = std.num.min(meta >> GLUE_SHIFT, kept.len().to_u32() - 1)
+    let d = s.alloc(kept, (meta & LEARNT) != 0, glue)
+    s.arena[d.to_u64() + 1] = s.arena[d.to_u64() + 1] | (meta & VIVIFIED)
+    d
+}
+
 // ---- Trail ----
 
 @inline
 fn Solver.assign(mut s: Solver, l: u32, why: u32) {
-    let v = (l >> 1).to_u64()
+    let v = var_of(l)
     s.vals[l.to_u64()] = 1
     s.vals[(l ^ 1).to_u64()] = -1
     s.level[v] = s.lim.len().to_u32()
@@ -396,7 +420,7 @@ fn Solver.backtrack(mut s: Solver, to: u64) {
         let vi = v.to_u64()
         s.vals[l.to_u64()] = 0
         s.vals[(l ^ 1).to_u64()] = 0
-        s.saved[vi] = if (l & 1) == 0 { 1i8 } else { -1i8 }
+        s.saved[vi] = phase_of(l)
         if s.hpos[vi] == NONE {
             s.heap_insert(v)
         }
@@ -411,23 +435,23 @@ fn Solver.backtrack(mut s: Solver, to: u64) {
 
 /// Propagates all pending assignments. Returns the conflicting clause or constraint, or `NONE`.
 fn Solver.propagate(mut s: Solver) -> u32 {
-    let confl = s.propagate_impl(false, NONE)
-    while confl == NONE && s.linear.head < s.trail.len() && s.linear.len() > 0 {
-        confl = s.propagate_linear()
-        if confl == NONE {
-            confl = s.propagate_impl(false, NONE)
-        }
-    }
-    confl
+    s.propagate_all(false, NONE)
 }
 
 /// Propagates, but does not use clause `ignore`. Vivification needs this.
 fn Solver.propagate_without(mut s: Solver, ignore: u32) -> u32 {
-    let confl = s.propagate_impl(true, ignore)
+    s.propagate_all(true, ignore)
+}
+
+/// Propagates through the clauses and the constraints. `probing` is a constant at each call, so that
+/// the compiler removes the test for `ignore` from the usual search.
+@inline(always)
+fn Solver.propagate_all(mut s: Solver, probing: bool, ignore: u32) -> u32 {
+    let confl = s.propagate_impl(probing, ignore)
     while confl == NONE && s.linear.head < s.trail.len() && s.linear.len() > 0 {
         confl = s.propagate_linear()
         if confl == NONE {
-            confl = s.propagate_impl(true, ignore)
+            confl = s.propagate_impl(probing, ignore)
         }
     }
     confl
@@ -475,7 +499,7 @@ fn Solver.propagate_impl(mut s: Solver, probing: bool, ignore: u32) -> u32 {
                     confl = cref
                     break
                 }
-                let v = (w.blocker >> 1).to_u64()
+                let v = var_of(w.blocker)
                 vals[w.blocker.to_u64()] = 1
                 vals[(w.blocker ^ 1).to_u64()] = -1
                 level[v] = now
@@ -537,7 +561,7 @@ fn Solver.propagate_impl(mut s: Solver, probing: bool, ignore: u32) -> u32 {
                     confl = cref
                     break
                 }
-                let v = (other >> 1).to_u64()
+                let v = var_of(other)
                 vals[other.to_u64()] = 1
                 vals[(other ^ 1).to_u64()] = -1
                 level[v] = now
@@ -562,21 +586,34 @@ fn Solver.propagate_impl(mut s: Solver, probing: bool, ignore: u32) -> u32 {
 
 // ---- Conflict analysis ----
 
-fn Solver.count_levels(mut s: Solver, from: u64, count: u64) -> u32 {
-    s.stamp_now += 1
-    let glue: u32 = 0
-    for k in from..from + count {
-        let lv = s.level[(s.arena[k] >> 1).to_u64()].to_u64()
-        if lv > 0 && s.stamp[lv] != s.stamp_now {
-            s.stamp[lv] = s.stamp_now
-            glue += 1
+/// The number of levels above zero in `lits`. Gives each of these levels the stamp `now`.
+@inline
+fn count_levels(lits: [u32], level: Vec<u32>, mut stamp: Vec<u64>, now: u64) -> u32 {
+    let count: u32 = 0
+    for l in lits {
+        let lv = level[var_of(l)].to_u64()
+        if lv > 0 && stamp[lv] != now {
+            stamp[lv] = now
+            count += 1
         }
     }
-    glue
+    count
+}
+
+/// Marks the variables of `lits` that have no mark and a level above zero, and adds them to `found`.
+@inline
+fn mark_vars(lits: [u32], level: Vec<u32>, mut mark: Vec<u8>, mut found: Vec<u32>) {
+    for l in lits {
+        let v = var_of(l)
+        if mark[v] == 0 && level[v] > 0 {
+            mark[v] = SEEN
+            found.push(v.to_u32())
+        }
+    }
 }
 
 fn Solver.redundant(mut s: Solver, l: u32, depth: u64) -> bool {
-    let v = (l >> 1).to_u64()
+    let v = var_of(l)
     if s.level[v] == 0 {
         return true
     }
@@ -594,7 +631,7 @@ fn Solver.redundant(mut s: Solver, l: u32, depth: u64) -> bool {
     let k = c + HEADER
     while k < end {
         let q = s.arena[k]
-        if (q >> 1).to_u64() != v && !s.redundant(q, depth + 1) {
+        if var_of(q) != v && !s.redundant(q, depth + 1) {
             res = false
             break
         }
@@ -609,44 +646,32 @@ fn Solver.redundant(mut s: Solver, l: u32, depth: u64) -> bool {
 
 /// Learns a first unique implication point clause into `s.learnt`. Returns its glue.
 fn Solver.analyze(mut s: Solver, confl: u32) -> u32 {
-    let cur = s.lim.len().to_u32()
+    s.resolve_to_uip(confl)
+    s.stamp_now += 1
+    let glue = count_levels(s.learnt, s.level, mut s.stamp, s.stamp_now)
+    s.minimise_learnt()
+    if s.stable {
+        s.mark_reason_side()
+    }
+    s.place_second_watch()
+    glue
+}
+
+/// Resolves the conflict with the reasons of its variables, from the end of the trail, until one
+/// literal of the current level remains. Its negation is the first literal of `s.learnt`.
+fn Solver.resolve_to_uip(mut s: Solver, confl: u32) {
     s.learnt.clear()
     s.learnt.push(0)
     let c = confl
     let p = NONE
+    // The marked variables of the current level that are not resolved yet.
     let open: u64 = 0
     let idx = s.trail.len()
     while true {
-        let ci = c.to_u64()
-        let first = ci + HEADER
-        let size = s.arena[ci].to_u64()
-        let meta = s.arena[ci + 1]
-        if (meta & LEARNT) != 0 {
-            let glue = meta >> GLUE_SHIFT
-            if glue > 2 {
-                let now = s.count_levels(first, size)
-                if now < glue {
-                    glue = now
-                }
-            }
-            let used = if glue <= 6 { USED_ONE * 2 } else { 0u32 }
-            s.arena[ci + 1] = (glue << GLUE_SHIFT) | (meta & (LEARNT | DELETED | VIVIFIED)) | used
-        }
-        for k in first..first + size {
-            let q = s.arena[k]
-            let v = (q >> 1).to_u64()
-            if q != p && s.mark[v] == 0 && s.level[v] > 0 {
-                s.mark[v] = SEEN
-                s.analyzed.push(v.to_u32())
-                if s.level[v] >= cur {
-                    open += 1
-                } else {
-                    s.learnt.push(q)
-                }
-            }
-        }
+        s.refresh_learnt(c)
+        open += s.add_antecedent(c, p)
         idx -= 1
-        while s.mark[(s.trail[idx] >> 1).to_u64()] == 0 {
+        while s.mark[var_of(s.trail[idx])] == 0 {
             idx -= 1
         }
         p = s.trail[idx]
@@ -654,19 +679,58 @@ fn Solver.analyze(mut s: Solver, confl: u32) -> u32 {
         if open == 0 {
             break
         }
-        c = s.reason_clause((p >> 1).to_u64())
+        c = s.reason_clause(var_of(p))
     }
     s.learnt[0] = p ^ 1
+}
 
-    s.stamp_now += 1
-    let glue: u32 = 0
-    for k in 0..s.learnt.len() {
-        let lv = s.level[(s.learnt[k] >> 1).to_u64()].to_u64()
-        if s.stamp[lv] != s.stamp_now {
-            s.stamp[lv] = s.stamp_now
-            glue += 1
+/// Records that the analysis used the clause `c`, and lowers its glue if possible. Input clauses do
+/// not change.
+@inline
+fn Solver.refresh_learnt(mut s: Solver, c: u32) {
+    let at = c.to_u64() + 1
+    let meta = s.arena[at]
+    if (meta & LEARNT) == 0 {
+        return
+    }
+    let glue = meta >> GLUE_SHIFT
+    if glue > 2 {
+        s.stamp_now += 1
+        glue = std.num.min(glue, count_levels(clause_lits(s.arena, c), s.level, mut s.stamp, s.stamp_now))
+    }
+    s.arena[at] = (glue << GLUE_SHIFT) | (meta & (LEARNT | DELETED | VIVIFIED)) | first_use(glue)
+}
+
+/// The "used" bits of a learnt clause that the search needs now. A useful clause keeps them for longer.
+@inline
+fn first_use(glue: u32) -> u32 {
+    if glue <= USEFUL_GLUE { USED_ONE * 2 } else { 0u32 }
+}
+
+/// Marks the new variables of the clause `c`, except the one of `p`. Adds the literals of lower
+/// levels to `s.learnt`, and returns the number of variables at the current level.
+@inline
+fn Solver.add_antecedent(mut s: Solver, c: u32, p: u32) -> u64 {
+    let current = s.lim.len().to_u32()
+    let open: u64 = 0
+    for q in clause_lits(s.arena, c) {
+        let v = var_of(q)
+        if q == p || s.mark[v] != 0 || s.level[v] == 0 {
+            continue
+        }
+        s.mark[v] = SEEN
+        s.analyzed.push(v.to_u32())
+        if s.level[v] >= current {
+            open += 1
+        } else {
+            s.learnt.push(q)
         }
     }
+    open
+}
+
+/// Removes the literals that the others imply. The levels of `s.learnt` must have the current stamp.
+fn Solver.minimise_learnt(mut s: Solver) {
     let j: u64 = 1
     for k in 1..s.learnt.len() {
         let q = s.learnt[k]
@@ -676,41 +740,37 @@ fn Solver.analyze(mut s: Solver, confl: u32) -> u32 {
         }
     }
     s.learnt.truncate(j)
+    s.clear_minimized()
+}
+
+/// Removes the marks of the variables in `minimized`.
+fn Solver.clear_minimized(mut s: Solver) {
     for v in s.minimized {
         s.mark[v.to_u64()] = 0
     }
     s.minimized.clear()
-    if s.stable {
-        s.mark_reason_side()
-    }
+}
 
-    // Put a literal of the highest remaining level at position one.
-    if j > 1 {
-        let m: u64 = 1
-        for k in 2..j {
-            if s.level[(s.learnt[k] >> 1).to_u64()] > s.level[(s.learnt[m] >> 1).to_u64()] {
-                m = k
-            }
-        }
-        s.learnt.swap(1, m)
+/// Puts a literal of the highest remaining level at position one.
+fn Solver.place_second_watch(mut s: Solver) {
+    if s.learnt.len() < 2 {
+        return
     }
-    glue
+    let m: u64 = 1
+    for k in 2..s.learnt.len() {
+        if s.level[var_of(s.learnt[k])] > s.level[var_of(s.learnt[m])] {
+            m = k
+        }
+    }
+    s.learnt.swap(1, m)
 }
 
 /// Adds the variables in the reasons of the learnt literals to the bump set.
 fn Solver.mark_reason_side(mut s: Solver) {
     for q in s.learnt {
-        let r = s.reason_clause((q >> 1).to_u64())
-        if r == NONE {
-            continue
-        }
-        let c = r.to_u64()
-        for k in c + HEADER..c + HEADER + s.arena[c].to_u64() {
-            let v = s.arena[k] >> 1
-            if s.mark[v.to_u64()] == 0 && s.level[v.to_u64()] > 0 {
-                s.mark[v.to_u64()] = SEEN
-                s.analyzed.push(v)
-            }
+        let r = s.reason_clause(var_of(q))
+        if r != NONE {
+            mark_vars(clause_lits(s.arena, r), s.level, mut s.mark, mut s.analyzed)
         }
     }
 }
@@ -723,10 +783,10 @@ fn Solver.bump_analyzed(mut s: Solver) {
         }
         s.act_inc = s.act_inc / 0.95
     } else {
-        let keyed: Vec<u64> = [(s.btab[v.to_u64()] << 32) | v.to_u64() for v in vars]
+        let keyed: Vec<u64> = [rank_key(s.btab[v.to_u64()], v.to_u64()) for v in vars]
         keyed.sort_unstable()
         for x in keyed {
-            s.queue_bump((x & 4294967295).to_u32())
+            s.queue_bump(ranked_item(x))
         }
     }
     for v in vars {
@@ -743,14 +803,14 @@ fn Solver.update_target(mut s: Solver) {
         s.target_len = n
         for k in 0..n {
             let l = s.trail[k]
-            s.target[(l >> 1).to_u64()] = if (l & 1) == 0 { 1i8 } else { -1i8 }
+            s.target[var_of(l)] = phase_of(l)
         }
     }
     if n > s.best_len {
         s.best_len = n
         for k in 0..n {
             let l = s.trail[k]
-            s.best[(l >> 1).to_u64()] = if (l & 1) == 0 { 1i8 } else { -1i8 }
+            s.best[var_of(l)] = phase_of(l)
         }
     }
 }
@@ -766,7 +826,7 @@ fn Solver.on_conflict(mut s: Solver, why: u32) {
     s.slow.update(glue.to_f64())
     s.bump_analyzed()
     let unit = s.learnt.len() == 1
-    let to = if unit { 0u64 } else { s.level[(s.learnt[1] >> 1).to_u64()].to_u64() }
+    let to = if unit { 0u64 } else { s.level[var_of(s.learnt[1])].to_u64() }
     s.backtrack(to)
     let lits = std.mem.take(mut s.learnt)
     if unit {
@@ -819,7 +879,7 @@ fn Solver.reuse_level(mut s: Solver) -> u64 {
             return s.lim.len()
         }
         let a = s.act[s.heap[0].to_u64()]
-        while r < s.lim.len() && s.act[(s.trail[s.lim[r].to_u64()] >> 1).to_u64()] > a {
+        while r < s.lim.len() && s.act[var_of(s.trail[s.lim[r].to_u64()])] > a {
             r += 1
         }
     } else {
@@ -828,7 +888,7 @@ fn Solver.reuse_level(mut s: Solver) -> u64 {
             v = s.qprev[v.to_u64()]
         }
         let b = s.btab[v.to_u64()]
-        while r < s.lim.len() && s.btab[(s.trail[s.lim[r].to_u64()] >> 1).to_u64()] > b {
+        while r < s.lim.len() && s.btab[var_of(s.trail[s.lim[r].to_u64()])] > b {
             r += 1
         }
     }
@@ -921,15 +981,13 @@ fn Solver.locked(s: Solver, c: u32) -> bool {
     let i = c.to_u64() + HEADER
     let a = s.arena[i]
     let b = s.arena[i + 1]
-    (s.vals[a.to_u64()] > 0 && s.reason[(a >> 1).to_u64()] == c)
-        || (s.vals[b.to_u64()] > 0 && s.reason[(b >> 1).to_u64()] == c)
+    (s.vals[a.to_u64()] > 0 && s.reason[var_of(a)] == c)
+        || (s.vals[b.to_u64()] > 0 && s.reason[var_of(b)] == c)
 }
 
 fn Solver.satisfied_at_root(s: Solver, c: u32) -> bool {
-    let i = c.to_u64()
-    for k in i + HEADER..i + HEADER + s.arena[i].to_u64() {
-        let l = s.arena[k]
-        if s.vals[l.to_u64()] > 0 && s.level[(l >> 1).to_u64()] == 0 {
+    for l in clause_lits(s.arena, c) {
+        if s.vals[l.to_u64()] > 0 && s.level[var_of(l)] == 0 {
             return true
         }
     }
@@ -944,21 +1002,22 @@ fn Solver.delete(mut s: Solver, c: u32) {
 /// Level-zero reasons are never read, so satisfied clauses can go even if they are reasons.
 fn Solver.delete_satisfied(mut s: Solver) {
     for v in s.trail {
-        if s.level[(v >> 1).to_u64()] == 0 {
-            s.reason[(v >> 1).to_u64()] = NONE
+        if s.level[var_of(v)] == 0 {
+            s.reason[var_of(v)] = NONE
         }
     }
-    for pass in 0..2u64 {
-        let list = if pass == 0 { std.mem.take(mut s.clauses) } else { std.mem.take(mut s.learnts) }
-        for c in list {
-            if s.satisfied_at_root(c) {
-                s.delete(c)
-            }
-        }
-        if pass == 0 {
-            s.clauses = move list
-        } else {
-            s.learnts = move list
+    let inputs = std.mem.take(mut s.clauses)
+    s.delete_satisfied_in(inputs)
+    s.clauses = move inputs
+    let learnts = std.mem.take(mut s.learnts)
+    s.delete_satisfied_in(learnts)
+    s.learnts = move learnts
+}
+
+fn Solver.delete_satisfied_in(mut s: Solver, list: [u32]) {
+    for c in list {
+        if s.satisfied_at_root(c) {
+            s.delete(c)
         }
     }
 }
@@ -987,23 +1046,42 @@ fn Solver.reduce(mut s: Solver) {
         if glue <= 2 || s.locked(c) {
             continue
         }
-        let g = std.num.min(glue, 4095u32).to_u64()
+        let g = std.num.min(glue, MOST_RANKED_GLUE).to_u64()
         let z = std.num.min(s.arena[i], 1048575u32).to_u64()
-        cands.push((g << 52) | (z << 32) | c.to_u64())
+        cands.push(rank_key((g << 20) | z, c.to_u64()))
     }
     s.learnts = move list
     cands.sort_unstable()
     for k in cands.len() / 4..cands.len() {
-        s.delete((cands[k] & 4294967295).to_u32())
+        s.delete(ranked_item(cands[k]))
     }
     s.collect()
+}
+
+/// Moves the clauses of `list` that are not deleted from `old` to `fresh`, and updates `list`.
+/// The size word of each moved clause in `old` becomes its new reference.
+fn move_clauses(mut list: Vec<u32>, mut old: Vec<u32>, mut fresh: Vec<u32>) {
+    let j: u64 = 0
+    for k in 0..list.len() {
+        let i = list[k].to_u64()
+        if (old[i + 1] & DELETED) == 0 {
+            let to = fresh.len().to_u32()
+            for x in i..i + HEADER + old[i].to_u64() {
+                fresh.push(old[x])
+            }
+            old[i] = to
+            list[j] = to
+            j += 1
+        }
+    }
+    list.truncate(j)
 }
 
 /// Compacts the arena, and redirects lists, watches and reasons to the moved clauses.
 fn Solver.collect(mut s: Solver) {
     // A clause that eager subsumption deleted can be a reason. Keep it until the next time.
     for l in s.trail {
-        let v = (l >> 1).to_u64()
+        let v = var_of(l)
         if s.level[v] > 0 && s.reason[v] < LINEAR {
             let i = s.reason[v].to_u64() + 1
             s.arena[i] = s.arena[i] & (NONE ^ DELETED)
@@ -1011,29 +1089,8 @@ fn Solver.collect(mut s: Solver) {
     }
     let old = std.mem.take(mut s.arena)
     let fresh: Vec<u32> = Vec.with_capacity(old.len())
-    for pass in 0..2u64 {
-        let list = if pass == 0 { std.mem.take(mut s.clauses) } else { std.mem.take(mut s.learnts) }
-        let j: u64 = 0
-        for k in 0..list.len() {
-            let i = list[k].to_u64()
-            if (old[i + 1] & DELETED) == 0 {
-                let to = fresh.len().to_u32()
-                for x in i..i + HEADER + old[i].to_u64() {
-                    fresh.push(old[x])
-                }
-                // The old size word becomes the forwarding address.
-                old[i] = to
-                list[j] = to
-                j += 1
-            }
-        }
-        list.truncate(j)
-        if pass == 0 {
-            s.clauses = move list
-        } else {
-            s.learnts = move list
-        }
-    }
+    move_clauses(mut s.clauses, mut old, mut fresh)
+    move_clauses(mut s.learnts, mut old, mut fresh)
     for l in 0..s.nvars * 2 {
         let ws = std.mem.take(mut s.watches[l])
         let j: u64 = 0
@@ -1049,7 +1106,7 @@ fn Solver.collect(mut s: Solver) {
         s.watches[l] = move ws
     }
     for l in s.trail {
-        let v = (l >> 1).to_u64()
+        let v = var_of(l)
         if s.level[v] == 0 {
             s.reason[v] = NONE
         } else if s.reason[v] < LINEAR {
@@ -1059,344 +1116,10 @@ fn Solver.collect(mut s: Solver) {
     s.arena = move fresh
 }
 
-// ---- Subsumption of learnt clauses ----
-
-/// Gives each literal in `lits` the current stamp.
-fn Solver.stamp_lits(mut s: Solver, lits: [u32]) {
-    s.lit_now += 1
-    for l in lits {
-        s.lit_stamp[l.to_u64()] = s.lit_now
-    }
-}
-
-/// Deletes the conflict clause and the most recent learnt clauses if `lits` subsumes them.
-fn Solver.subsume_recent(mut s: Solver, lits: [u32], confl: u32) {
-    s.stamp_lits(lits)
-    let n = s.learnts.len()
-    let from = if n > 20 { n - 20 } else { 0u64 }
-    for k in from..n + 1 {
-        let c = if k == n { confl } else { s.learnts[k] }
-        let i = c.to_u64()
-        let size = s.arena[i].to_u64()
-        if size < lits.len() || (s.arena[i + 1] & (LEARNT | DELETED)) != LEARNT {
-            continue
-        }
-        let hits: u64 = 0
-        // At most this many literals of the clause can be absent from `lits`.
-        let spare = size - lits.len()
-        for j in 0..size {
-            if s.lit_stamp[s.arena[i + HEADER + j].to_u64()] == s.lit_now {
-                hits += 1
-            } else if spare == 0 {
-                break
-            } else {
-                spare -= 1
-            }
-        }
-        if hits == lits.len() {
-            s.delete(c)
-            s.stats.subsumed += 1
-        }
-    }
-}
-
-/// Looks for clauses that a shorter clause subsumes or strengthens. Runs at level zero.
-/// Each finished clause is in the list of its rarest literal, so a check reads few lists.
-fn Solver.subsume_all(mut s: Solver, budget: u64) -> bool {
-    let limit = s.ticks + budget
-    let keyed: Vec<u64> = []
-    let count: Vec<u32> = Vec.filled(s.nvars * 2, 0u32)
-    for pass in 0..2u64 {
-        for c in (if pass == 0 { s.clauses.view_of() } else { s.learnts.view_of() }) {
-            let i = c.to_u64()
-            let meta = s.arena[i + 1]
-            if (meta & DELETED) != 0 || s.arena[i] > 60 || (pass == 1 && (meta >> GLUE_SHIFT) > 6 && (meta & USED_MASK) == 0) {
-                continue
-            }
-            keyed.push((s.arena[i].to_u64() << 32) | c.to_u64())
-            for k in i + HEADER..i + HEADER + s.arena[i].to_u64() {
-                count[s.arena[k].to_u64()] += 1
-            }
-        }
-    }
-    keyed.sort_unstable()
-    let lists: Vec<Vec<u32>> = Vec.with_capacity(s.nvars * 2)
-    for _l in 0..s.nvars * 2 {
-        lists.push([])
-    }
-    let lits: Vec<u32> = []
-    let kept: Vec<u32> = []
-    for x in keyed {
-        if s.ticks > limit || !s.ok {
-            break
-        }
-        let c = (x & 4294967295).to_u32()
-        let i = c.to_u64()
-        lits.clear()
-        let satisfied = false
-        for k in i + HEADER..i + HEADER + s.arena[i].to_u64() {
-            let l = s.arena[k]
-            if s.vals[l.to_u64()] > 0 {
-                satisfied = true
-            } else if s.vals[l.to_u64()] == 0 {
-                lits.push(l)
-            }
-        }
-        if satisfied {
-            s.delete(c)
-            continue
-        }
-        s.stamp_lits(lits)
-        let learnt = (s.arena[i + 1] & LEARNT) != 0
-        let drop = NONE
-        let gone = false
-        for l in lits {
-            for side in 0..2u32 {
-                let list = lists[(l ^ side).to_u64()].view_of()
-                s.ticks += 1 + list.len()
-                for d in list {
-                    let j = d.to_u64()
-                    if s.arena[j].to_u64() > lits.len() {
-                        continue
-                    }
-                    // `flip` is the one literal that occurs with the opposite sign.
-                    let flip = NONE
-                    let fits = for k in j + HEADER..j + HEADER + s.arena[j].to_u64() {
-                        let q = s.arena[k]
-                        if s.lit_stamp[q.to_u64()] == s.lit_now {
-                            continue
-                        }
-                        if flip == NONE && s.lit_stamp[(q ^ 1).to_u64()] == s.lit_now {
-                            flip = q ^ 1
-                        } else {
-                            break false
-                        }
-                    } else {
-                        true
-                    }
-                    if fits && flip != NONE {
-                        drop = flip
-                    } else if fits && (learnt || (s.arena[j + 1] & LEARNT) == 0) {
-                        gone = true
-                    }
-                    if gone || drop != NONE {
-                        break
-                    }
-                }
-                if gone || drop != NONE {
-                    break
-                }
-            }
-            if gone || drop != NONE {
-                break
-            }
-        }
-        if gone {
-            s.delete(c)
-            s.stats.subsumed += 1
-            continue
-        }
-        if drop != NONE {
-            kept.clear()
-            for l in lits {
-                if l != drop {
-                    kept.push(l)
-                }
-            }
-            s.stats.strengthened += 1
-            c = s.replace_clause(c, kept)
-            if c == NONE {
-                continue
-            }
-        }
-        let rare = lits[0]
-        for l in lits {
-            if l != drop && (rare == drop || count[l.to_u64()] < count[rare.to_u64()]) {
-                rare = l
-            }
-        }
-        lists[rare.to_u64()].push(c)
-    }
-    s.ok
-}
-
-/// Replaces `c` by the shorter clause `kept`, at level zero. No literal of `kept` has a value.
-/// Returns the new clause, or `NONE` if `kept` is a unit or is empty.
-fn Solver.replace_clause(mut s: Solver, c: u32, kept: Vec<u32>) -> u32 {
-    s.delete(c)
-    let meta = s.arena[c.to_u64() + 1]
-    if kept.len() == 0 {
-        s.ok = false
-        return NONE
-    }
-    if kept.len() == 1 {
-        s.assign(kept[0], NONE)
-        s.ok = s.propagate() == NONE
-        return NONE
-    }
-    let glue = std.num.min(meta >> GLUE_SHIFT, kept.len().to_u32() - 1)
-    let d = s.alloc(kept, (meta & LEARNT) != 0, glue)
-    s.arena[d.to_u64() + 1] = s.arena[d.to_u64() + 1] | (meta & VIVIFIED)
-    d
-}
-
-// ---- Vivification ----
-
-/// Tries to shorten each clause: it assumes the negated literals one by one, and propagates.
-/// Must start at level zero with nothing left to propagate. Returns false on a contradiction.
-fn Solver.vivify(mut s: Solver, budget: u64) -> bool {
-    let limit = s.ticks + budget
-    let saved = s.saved.clone()
-    let props = s.stats.propagations
-    let count: Vec<u32> = Vec.filled(s.nvars * 2, 0u32)
-    for pass in 0..2u64 {
-        let list = if pass == 0 { s.clauses.view_of() } else { s.learnts.view_of() }
-        for c in list {
-            let i = c.to_u64()
-            for k in i + HEADER..i + HEADER + s.arena[i].to_u64() {
-                count[s.arena[k].to_u64()] += 1
-            }
-        }
-    }
-    // Every third round works on the input clauses, the others on the useful learnt clauses.
-    s.viv_turn += 1
-    let input_turn = s.viv_turn % 3 == 0
-    let cands: Vec<u64> = []
-    for c in (if input_turn { s.clauses.view_of() } else { s.learnts.view_of() }) {
-        let i = c.to_u64()
-        let meta = s.arena[i + 1]
-        let glue = meta >> GLUE_SHIFT
-        if s.arena[i] > 2 && (meta & (DELETED | VIVIFIED)) == 0 && (input_turn || glue <= 6 || (meta & USED_MASK) != 0) {
-            cands.push((std.num.min(glue, 4095u32).to_u64() << 32) | c.to_u64())
-        }
-    }
-    if cands.len() == 0 && input_turn {
-        for c in s.clauses {
-            s.arena[c.to_u64() + 1] = s.arena[c.to_u64() + 1] & (NONE ^ VIVIFIED)
-        }
-    }
-    if !input_turn {
-        cands.sort_unstable()
-    }
-    let lits: Vec<u32> = []
-    let kept: Vec<u32> = []
-    for x in cands {
-        if s.ticks > limit || !s.ok {
-            break
-        }
-        s.vivify_clause((x & 4294967295).to_u32(), count, mut lits, mut kept)
-    }
-    s.backtrack(0)
-    s.saved = move saved
-    s.stats.propagations = props
-    s.ok
-}
-
-fn Solver.vivify_clause(mut s: Solver, c: u32, count: Vec<u32>, mut lits: Vec<u32>, mut kept: Vec<u32>) {
-    let i = c.to_u64()
-    if s.satisfied_at_root(c) {
-        // The clause can be the reason of a probe. Go to level zero before the deletion.
-        s.backtrack(0)
-        s.delete(c)
-        return
-    }
-    s.stats.vivify_tried += 1
-    s.arena[i + 1] = s.arena[i + 1] | VIVIFIED
-    lits.clear()
-    for k in i + HEADER..i + HEADER + s.arena[i].to_u64() {
-        lits.push(s.arena[k])
-    }
-    lits.sort_unstable_by { (a: u32, b: u32) -> Ordering => {
-        let ca = count[a.to_u64()]
-        let cb = count[b.to_u64()]
-        if ca != cb { cb.cmp(ca) } else { a.cmp(b) }
-    } }
-    // Keep the levels whose decisions match the order of this clause.
-    let same: u64 = 0
-    while same < s.lim.len() && same < lits.len() && s.trail[s.lim[same].to_u64()] == (lits[same] ^ 1) {
-        same += 1
-    }
-    s.backtrack(same)
-    for l in lits {
-        let v = (l >> 1).to_u64()
-        if s.vals[l.to_u64()] != 0 && s.reason[v] == c && s.level[v] > 0 {
-            s.backtrack(s.level[v].to_u64() - 1)
-        }
-    }
-    // A backtrack leaves the queue at the trail end, so clauses that `c` hid cannot be missed:
-    // propagation of a kept level never depends on `c` after the loop above.
-    let confl = NONE
-    let implied = NONE
-    for l in lits {
-        let val = s.vals[l.to_u64()]
-        if val > 0 {
-            implied = l
-            break
-        }
-        if val == 0 {
-            s.decide_lit(l ^ 1)
-            confl = s.propagate_without(c)
-            if confl != NONE {
-                break
-            }
-        }
-    }
-    kept.clear()
-    if confl != NONE || implied != NONE {
-        // Collect the assumptions that lead to the conflict or to the true literal.
-        if implied != NONE {
-            kept.push(implied)
-            s.mark[(implied >> 1).to_u64()] = SEEN
-            s.minimized.push(implied >> 1)
-        } else {
-            s.mark_clause(s.conflict_clause(confl))
-        }
-        let idx = s.trail.len()
-        let floor = if s.lim.len() > 0 { s.lim[0].to_u64() } else { idx }
-        while idx > floor {
-            idx -= 1
-            let q = s.trail[idx]
-            let v = (q >> 1).to_u64()
-            if s.mark[v] == SEEN {
-                if s.reason[v] != NONE {
-                    s.mark_clause(s.reason_clause(v))
-                } else if q != implied {
-                    kept.push(q ^ 1)
-                }
-            }
-        }
-        s.forget_reasons()
-        for v in s.minimized {
-            s.mark[v.to_u64()] = 0
-        }
-        s.minimized.clear()
-    } else {
-        // Literals that are false without being an assumption are redundant.
-        for l in lits {
-            if s.reason[(l >> 1).to_u64()] == NONE && s.level[(l >> 1).to_u64()] > 0 {
-                kept.push(l)
-            }
-        }
-    }
-    if kept.len() >= lits.len() {
-        if confl != NONE {
-            s.backtrack(s.lim.len() - 1)
-        }
-        return
-    }
-    s.stats.vivified += 1
-    s.backtrack(0)
-    let _ = s.replace_clause(c, kept)
-}
-
-fn Solver.mark_clause(mut s: Solver, c: u32) {
-    let i = c.to_u64()
-    for k in i + HEADER..i + HEADER + s.arena[i].to_u64() {
-        let v = s.arena[k] >> 1
-        if s.mark[v.to_u64()] == 0 && s.level[v.to_u64()] > 0 {
-            s.mark[v.to_u64()] = SEEN
-            s.minimized.push(v)
-        }
+/// Counts each literal of the clause `c`.
+fn count_lits(arena: Vec<u32>, c: u32, mut count: Vec<u32>) {
+    for l in clause_lits(arena, c) {
+        count[l.to_u64()] += 1
     }
 }
 
@@ -1471,7 +1194,7 @@ pub fn Solver.model(s: Solver) -> Vec<bool> {
 pub fn Solver.prefer(mut s: Solver, l: u32) {
     // Backtracking saves the old decisions, so set the new preference afterwards.
     s.reset()
-    s.saved[(l >> 1).to_u64()] = if (l & 1) == 0 { 1i8 } else { -1i8 }
+    s.saved[var_of(l)] = phase_of(l)
 }
 
 /// Reports whether the literal is true after `solve` returned `Sat`.

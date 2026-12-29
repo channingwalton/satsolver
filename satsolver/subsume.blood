@@ -1,0 +1,191 @@
+// Subsumption: a clause that contains all literals of another clause is not necessary.
+namespace satsolver
+
+/// Gives each literal in `lits` the current stamp.
+fn Solver.stamp_lits(mut s: Solver, lits: [u32]) {
+    s.lit_now += 1
+    for l in lits {
+        s.lit_stamp[l.to_u64()] = s.lit_now
+    }
+}
+
+/// Deletes the conflict clause and the most recent learnt clauses if `lits` subsumes them.
+fn Solver.subsume_recent(mut s: Solver, lits: [u32], confl: u32) {
+    s.stamp_lits(lits)
+    let n = s.learnts.len()
+    let from = if n > 20 { n - 20 } else { 0u64 }
+    for k in from..n + 1 {
+        let c = if k == n { confl } else { s.learnts[k] }
+        let i = c.to_u64()
+        let size = s.arena[i].to_u64()
+        if size < lits.len() || (s.arena[i + 1] & (LEARNT | DELETED)) != LEARNT {
+            continue
+        }
+        let hits: u64 = 0
+        // At most this many literals of the clause can be absent from `lits`.
+        let spare = size - lits.len()
+        for l in clause_lits(s.arena, c) {
+            if s.lit_stamp[l.to_u64()] == s.lit_now {
+                hits += 1
+            } else if spare == 0 {
+                break
+            } else {
+                spare -= 1
+            }
+        }
+        if hits == lits.len() {
+            s.delete(c)
+            s.stats.subsumed += 1
+        }
+    }
+}
+
+// Longer clauses rarely subsume another clause, or are subsumed.
+const MOST_SUBSUME_SIZE: u32 = 60
+
+/// The finished clauses of `subsume_all`. Each is in the list of its rarest literal, so a check
+/// reads few lists.
+struct SubsumeIndex {
+    /// The number of clauses with each literal.
+    count: Vec<u32>
+    lists: Vec<Vec<u32>>
+}
+
+fn SubsumeIndex.new(literals: u64) -> SubsumeIndex {
+    let lists: Vec<Vec<u32>> = Vec.with_capacity(literals)
+    for _l in 0..literals {
+        lists.push([])
+    }
+    SubsumeIndex { count: Vec.filled(literals, 0u32), lists }
+}
+
+/// Adds the clause `c`, which has the literals `lits`.
+fn SubsumeIndex.add(mut x: SubsumeIndex, c: u32, lits: [u32]) {
+    let rare = lits[0]
+    for l in lits {
+        if x.count[l.to_u64()] < x.count[rare.to_u64()] {
+            rare = l
+        }
+    }
+    x.lists[rare.to_u64()].push(c)
+}
+
+/// Looks for clauses that a shorter clause subsumes or strengthens. Runs at level zero.
+fn Solver.subsume_all(mut s: Solver, budget: u64) -> bool {
+    let limit = s.ticks + budget
+    let index = SubsumeIndex.new(s.nvars * 2)
+    let keyed: Vec<u64> = []
+    for list in [s.clauses.view_of(), s.learnts.view_of()] {
+        for c in list {
+            if s.is_subsume_candidate(c) {
+                keyed.push(rank_key(s.arena[c.to_u64()].to_u64(), c.to_u64()))
+                count_lits(s.arena, c, mut index.count)
+            }
+        }
+    }
+    keyed.sort_unstable()
+    let lits: Vec<u32> = []
+    for x in keyed {
+        if s.ticks > limit || !s.ok {
+            break
+        }
+        s.subsume_clause(ranked_item(x), mut index, mut lits)
+    }
+    s.ok
+}
+
+/// Reports whether `subsume_all` reads this clause: a short input clause, or a short and useful learnt one.
+fn Solver.is_subsume_candidate(s: Solver, c: u32) -> bool {
+    let size = s.arena[c.to_u64()]
+    let meta = s.arena[c.to_u64() + 1]
+    let useful = (meta & LEARNT) == 0 || (meta >> GLUE_SHIFT) <= USEFUL_GLUE || (meta & USED_MASK) != 0
+    (meta & DELETED) == 0 && size <= MOST_SUBSUME_SIZE && useful
+}
+
+/// Deletes or shortens the clause `c` if a clause of the index permits it. Adds what remains to the
+/// index. `lits` is a buffer.
+fn Solver.subsume_clause(mut s: Solver, c: u32, mut index: SubsumeIndex, mut lits: Vec<u32>) {
+    if !s.read_open_lits(c, mut lits) {
+        s.delete(c)
+        return
+    }
+    let learnt = (s.arena[c.to_u64() + 1] & LEARNT) != 0
+    match s.find_subsumer(lits, learnt, index) {
+        .Nothing => index.add(c, lits)
+        .Subsumes => {
+            s.delete(c)
+            s.stats.subsumed += 1
+        }
+        .Strengthens { lit } => {
+            lits.retain { l => l != lit }
+            s.stats.strengthened += 1
+            let shorter = s.replace_clause(c, lits)
+            if shorter != NONE {
+                index.add(shorter, lits)
+            }
+        }
+    }
+}
+
+/// Copies the literals of `c` that have no value to `lits`. Returns false if a literal is true.
+fn Solver.read_open_lits(s: Solver, c: u32, mut lits: Vec<u32>) -> bool {
+    lits.clear()
+    for l in clause_lits(s.arena, c) {
+        if s.vals[l.to_u64()] > 0 {
+            return false
+        }
+        if s.vals[l.to_u64()] == 0 {
+            lits.push(l)
+        }
+    }
+    true
+}
+
+/// How the first suitable clause of the index relates to the clause `lits`.
+fn Solver.find_subsumer(mut s: Solver, lits: [u32], learnt: bool, index: SubsumeIndex) -> Relation {
+    s.stamp_lits(lits)
+    for l in lits {
+        for side in 0..2u32 {
+            let list = index.lists[(l ^ side).to_u64()].view_of()
+            s.ticks += 1 + list.len()
+            let found = s.find_in_list(list, lits.len(), learnt)
+            if found != Relation.Nothing {
+                return found
+            }
+        }
+    }
+    .Nothing
+}
+
+/// How the first suitable clause of `list` relates to the stamped clause, which has `size` literals.
+/// A learnt clause cannot subsume an input clause, because it can be deleted later.
+fn Solver.find_in_list(s: Solver, list: [u32], size: u64, learnt: bool) -> Relation {
+    for d in list {
+        if s.arena[d.to_u64()].to_u64() > size {
+            continue
+        }
+        let found = s.relate_to_stamped(d)
+        let permitted = learnt || (s.arena[d.to_u64() + 1] & LEARNT) == 0
+        if found != Relation.Nothing && (permitted || found != Relation.Subsumes) {
+            return found
+        }
+    }
+    .Nothing
+}
+
+/// How the clause `d` relates to the clause whose literals have the current stamp.
+@inline
+fn Solver.relate_to_stamped(s: Solver, d: u32) -> Relation {
+    // The one literal of the stamped clause that occurs in `d` with the opposite sign.
+    let flip = NONE
+    for q in clause_lits(s.arena, d) {
+        if s.lit_stamp[q.to_u64()] == s.lit_now {
+            continue
+        }
+        if flip != NONE || s.lit_stamp[(q ^ 1).to_u64()] != s.lit_now {
+            return .Nothing
+        }
+        flip = q ^ 1
+    }
+    if flip == NONE { .Subsumes } else { .Strengthens { lit: flip } }
+}
