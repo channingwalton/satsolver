@@ -283,6 +283,51 @@ fn Roster.add_weekends(r: Roster, mut s: satsolver.Solver, x: Row, one_in: u64) 
     add_known_at_most(mut s, worked, r.most_weekends(one_in))
 }
 
+/// The number of people who start these shifts on this day. Nobody starts a shift after the roster.
+fn Roster.starting(r: Roster, day: u64, shifts: Vec<u64>) -> u64 {
+    if day >= r.days {
+        return 0
+    }
+    let people: u64 = 0
+    for k in shifts {
+        people += r.cover[day * r.shifts.len() + k]
+    }
+    people
+}
+
+/// A lower bound on the people who work at the weekend of this Saturday. It is the largest group of shifts of
+/// which one person can work at most one:
+/// - all shifts of one day, where a Friday shift counts only if it ends on Saturday
+/// - the nights of one day and the day shifts of a later day. A night that ends on the next day ends at 02:00
+///   or later, so its 46 hours of rest reach past the second day after it.
+fn Roster.fewest_at_weekend(r: Roster, saturday: u64) -> u64 {
+    let all = [k for k in 0..r.shifts.len()]
+    let nights = [k for k in all if r.is_night(k) && r.spills(k)]
+    let days = [k for k in all if !r.is_night(k)]
+    let friday = saturday - 1
+    let sunday = saturday + 1
+    let groups: Vec<u64> = [r.starting(friday, [k for k in all if r.spills(k)]), r.starting(saturday, all), r.starting(sunday, all),
+        r.starting(friday, nights) + r.starting(saturday, days), r.starting(friday, nights) + r.starting(sunday, days),
+        r.starting(saturday, nights) + r.starting(sunday, days)]
+    let fewest: u64 = 0
+    for n in groups {
+        fewest = std.num.max(fewest, n)
+    }
+    fewest
+}
+
+/// Reports whether the contract permits the weekends that the cover needs, for all people together. The search
+/// sees each person and each day separately, so it can take very long to find that they are too many.
+fn Roster.has_enough_weekends(r: Roster, one_in: u64) -> bool {
+    let needed: u64 = 0
+    let saturday: u64 = 5
+    while saturday <= r.days {
+        needed += r.fewest_at_weekend(saturday)
+        saturday += 7
+    }
+    needed <= r.people * r.most_weekends(one_in)
+}
+
 // ---- The final check, see `check.blood` ----
 
 /// Checks the contract rules for the shifts of one person.

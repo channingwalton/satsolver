@@ -202,8 +202,9 @@ def generate(people, weeks, shift_types, seed, staff=None, weekends=None):
         for s, row in enumerate(CATALOGUE[:shift_types]):
             level = row[4 if d % 7 >= 5 else 3] * scale
             # The catalogue needs 44% of the people at each weekend, which is too many for 1 weekend in 3.
+            # A roster of 4 weeks permits only 1 weekend in 4, so it can still be impossible.
             if weekends == 3 and d % 7 >= 5 and not inst.shifts[s].is_night:
-                level /= 2
+                level /= 4
             inst.cover[d, s] = max(1, int(level + r.random()) + r.choice((-1, 0, 0, 0, 0, 1)))
     for p in range(people):
         for w in range(weeks):

@@ -112,6 +112,49 @@ test "a doctor works at most one weekend in three, or in two" {
     assert doctor_can("-----EE", 7, 3)
 }
 
+/// A roster of these doctors for 3 weeks, with a cover of 1 for each letter. Each text is for one weekend, with
+/// spaces between Friday, Saturday and Sunday.
+fn weekends_roster(people: u64, texts: [str]) -> Roster {
+    let kinds = doctor_shifts().len()
+    let r = Roster { people, days: 21, rules: .ResidentDoctor { weekends: 3 }, shifts: doctor_shifts() }
+    r.cover = Vec.filled(21 * kinds, 0u64)
+    r.wishes = Vec.filled(people * 21, Option<Wish>.None)
+    for w in 0..texts.len() {
+        let day = w * 7 + 4
+        for c in texts[w].chars() {
+            if c == ' ' {
+                day += 1
+                continue
+            }
+            for k in 0..kinds {
+                if LETTERS.byte(k).to_u32() == c {
+                    r.cover[day * kinds + k] += 1
+                }
+            }
+        }
+    }
+    move r
+}
+
+test "the count for a weekend includes only shifts that one person cannot combine" {
+    for (text, fewest) in [("EL  ", 0u64), ("TNK  ", 3), (" ELN ", 3), ("  EL", 2), (" E E", 1), ("N E ", 2), ("N  E", 2), (" N E", 2),
+        // One person can work these three nights, or a day shift before a night.
+        ("N N N", 1), (" E N", 1), ("T L L", 1)] {
+        assert weekends_roster(9, [text.clone()]).fewest_at_weekend(5) == fewest
+    }
+}
+
+test "doctors who need more weekends than permitted have no roster" {
+    // Each doctor can work at one of the three weekends.
+    let texts = [" EL ", " E ", "N E "]
+    assert weekends_roster(5, texts).passes_group_count() && searched(weekends_roster(5, texts))
+    assert !weekends_roster(4, texts).passes_group_count() && !searched(weekends_roster(4, texts))
+    // The limit is for each doctor, so the other rules do not have it.
+    let r = weekends_roster(4, texts)
+    r.rules = .WorkingTime
+    assert r.passes_group_count() && searched(r)
+}
+
 test "the average hours of a doctor use 26 weeks" {
     // 50 hours a week for 17 weeks, then less work.
     let text = ""
@@ -157,6 +200,10 @@ test "the search and the final check agree on the rules for doctors" {
         let expected = x.accepts(row, Limits {})
         assert searched(x) == expected
         if expected {
+            // One person counts at most once at each weekend, so a valid row never needs two.
+            for d in 0..days + 1 {
+                assert d % 7 != 5 || x.fewest_at_weekend(d) <= 1
+            }
             good += 1
         } else {
             bad += 1

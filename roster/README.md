@@ -69,8 +69,10 @@ local approval of paragraph 17.
 - There is no local agreement for a fifth long shift or an eighth day.
 - The weekend limit is an average over the roster, rounded down, but at least one weekend. Thus a roster
   of 4 weeks permits 1 weekend with the limit of 1 in 3.
-- With `--weekends 3`, `roster.py` halves the daytime cover at weekends, because the usual cover needs 44%
-  of the people at each weekend.
+- With `--weekends 3`, `roster.py` divides the daytime cover at weekends by 4, because the usual cover needs
+  44% of the people at each weekend.
+- Before the search, the program compares the weekends that the cover needs with those that the contract
+  permits, for all people together. If the cover needs more, there is no roster, and the answer is immediate.
 - These rosters are much harder to solve: see [the limits](#limits).
 
 ### Consultants
@@ -205,8 +207,13 @@ hours a week leaves room below the limit of 48. `roster/bench/roster_minimise.py
   roster that obeys the regulations can still exist.
 - A long roster for resident doctors can take minutes, or have no answer. With `--weekends 2`, the first valid
   roster took about 3 s for 4 weeks and 170 to 220 s for 26 weeks (seeds 1 to 3, six runs at the
-  same time). With `--weekends 3`, 26 weeks had no answer after 280 s, and one roster of three for 6 weeks
-  had no answer after 60 s. These rosters are possibly unsatisfiable.
+  same time). With `--weekends 3`, it took 0.4 to 2.9 s for 6 weeks and 42 to 57 s for 26 weeks (seeds 1 to 3,
+  one run at a time). CP-SAT with all cores took 9 s for 6 weeks, and 131 s for 26 weeks (seed 1 only).
+- When the cover needs almost all permitted weekends of resident doctors, a roster can have no answer. Of 9
+  rosters of 6 weeks with twice this daytime cover at weekends, which needed 96% to 100% of them, 3 had no
+  answer after 120 s.
+- With `--weekends 3`, a roster of 4 weeks from `roster.py` with 50 people and 8 shift types is impossible
+  (seeds 1 to 20): it needs more than the 1 weekend for each person that the contract permits.
 - With a total, a roster for resident doctors can be slow. On 22 invented rosters of 2 weeks with 12 to 22 people,
   2 had no answer in 30 s at the lowest total, and 1 had none at one below it. Before the program used the
   lower bound, these numbers were 3 and 13. With a total of 3 above the lowest, the bound costs more than it

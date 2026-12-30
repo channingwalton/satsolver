@@ -37,6 +37,14 @@ class Generator(unittest.TestCase):
             self.assertEqual(set(counts), {20})
             self.assertEqual(len({(p.person, p.day) for p in inst.prefs}), 1000)
 
+    def test_long_rosters_for_doctors_need_fewer_weekends_than_permitted(self):
+        for weeks in (6, 26):
+            for seed in range(1, 11):
+                inst = roster.generate(50, weeks, 8, seed, "resident-doctor", 3)
+                on = [sum(inst.cover[d, s] for s in range(8)) for d in range(inst.days)]
+                needed = sum(max(on[d], on[d + 1]) for d in range(5, inst.days, 7))
+                self.assertLess(needed, 0.95 * inst.people * inst.most_weekends())
+
     def test_file_round_trip(self):
         inst = roster.generate(10, 2, 6, 3)
         with tempfile.TemporaryDirectory() as d:
