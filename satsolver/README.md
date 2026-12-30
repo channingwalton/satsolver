@@ -47,6 +47,8 @@ Variables start at 0.
 | `solve` | Simplifies and solves a formula. It takes clauses only |
 | `Solver.new` | Makes a search for a number of variables |
 | `add_clause`, `add_at_most`, `add_at_most_count`, `add_at_least_count` | Add constraints |
+| `relax`, `least` | Give a lower bound on the number of true literals in a list, for all solutions |
+| `add_relaxed_limit` | Adds the constraint that this bound and a limit on the list imply. It does not add the limit itself |
 | `prefer` | Sets the value that the search tries first |
 | `Solver.solve` | Searches, up to a limit on the conflicts |
 | `is_true`, `model` | Read the assignment after the result `Sat` |
@@ -81,6 +83,9 @@ flowchart LR
 | `vivify.blood` | Vivification: shortens clauses by propagation |
 | `walk.blood` | Local search that improves the initial values for the search |
 | `linear.blood` | Native counting constraints for the search |
+| `relax.blood` | Lower bound for a list of literals, from the linear relaxation of the constraints |
+| `rows.blood` | The constraints as one matrix, with pairs of exclusive literals merged into larger sets |
+| `prices.blood` | Approximate solution of the linear relaxation |
 | `solve.blood` | `solve` function, which simplifies and then searches |
 | `../satsolver_cli/main.blood` | Command line |
 

@@ -1,0 +1,119 @@
+// A lower bound on the number of true literals in a list, from the linear relaxation of all constraints.
+//
+// The counter of a constraint sees the literals that are true now, but not those that must still become true.
+// The relaxation sees them. Its prices combine the rows into one new constraint, which the rows and the limit
+// on the total imply. The search then uses it as any other constraint.
+//
+// The proof is in integers, and is correct for any prices of at least zero. Multiply each row
+// `sum(a * x) <= b` by its price, and add them all to `sum(c * x) <= limit`. Each term `r * x` of the result
+// with `r < 0` is `r + (-r) * (1 - x)`. This gives a sum of literals with positive weights.
+namespace satsolver
+
+// One broken literal in the units of the prices, which are integers.
+const UNIT: i64 = 65536
+// The weights below this are errors of the prices. A constraint without some of its terms is still correct.
+const LEAST_WEIGHT: i64 = 64
+// No sum of terms can be above this, so that the integers do not overflow.
+const MOST_SUM: i64 = 1152921504606846976
+
+pub struct Relaxation {
+    /// The weight of each variable in the new constraint. A negative weight is for the negated variable.
+    weights: Vec<i64>
+    /// The lower bound on the total, in parts of `UNIT`.
+    bound: i64
+    /// The number of literals in the total.
+    count: u64
+}
+
+/// Finds a lower bound on the number of true literals in `lits`, for each solution of the constraints until
+/// now. Discards any previous search decisions. The literals must have different variables. The work stops
+/// early when the bound is above `limit`.
+pub fn Solver.relax(mut s: Solver, lits: [u32], limit: u64) -> Relaxation {
+    s.reset()
+    let costs: Vec<i64> = Vec.filled(s.nvars, 0i64)
+    let constant = s.costs_of(lits, mut costs)
+    if !s.ok {
+        return Relaxation { weights: costs, bound: 0, count: lits.len() }
+    }
+    let m = s.rows()
+    let enough = limit.to_f64() - constant.to_f64() + 0.01
+    let prices = m.whole_prices(m.prices(costs, enough))
+    m.combine(costs, constant, prices, lits.len())
+}
+
+/// Writes the cost of each variable in the total of `lits`. Returns the part of the total that does not depend
+/// on the variables.
+fn Solver.costs_of(s: Solver, lits: [u32], mut costs: Vec<i64>) -> i64 {
+    let constant: i64 = 0
+    for l in lits {
+        let val = s.vals[l.to_u64()]
+        if val > 0 || (val == 0 && !is_positive(l)) {
+            constant += 1
+        }
+        if val == 0 {
+            costs[var_of(l)] = if is_positive(l) { 1i64 } else { -1i64 }
+        }
+    }
+    constant
+}
+
+/// The prices in parts of `UNIT`. A price that could cause an overflow becomes smaller.
+fn Rows.whole_prices(m: Rows, prices: Vec<f64>) -> Vec<i64> {
+    let most_term = MOST_SUM / (m.coefs.len() + m.len() + 1).to_i64()
+    let out: Vec<i64> = []
+    for i in 0..m.len() {
+        let most = (most_term / m.largest(i)).to_f64()
+        let price = prices[i] * UNIT.to_f64()
+        // This is also false for a price that is not a number.
+        out.push(if price > 0.0 { std.f64.min(price, most * 0.999).to_i64() } else { 0i64 })
+    }
+    move out
+}
+
+/// Adds all rows, each multiplied by its price, to the costs.
+fn Rows.combine(m: Rows, costs: Vec<i64>, constant: i64, prices: Vec<i64>, count: u64) -> Relaxation {
+    let weights: Vec<i64> = [c * UNIT for c in costs]
+    let bound = constant * UNIT
+    for i in 0..m.len() {
+        bound -= prices[i] * m.bounds[i]
+        for t in m.starts[i]..m.starts[i + 1] {
+            let v = m.vars[t].to_u64()
+            weights[v] = weights[v] + prices[i] * m.coefs[t]
+        }
+    }
+    for w in weights {
+        bound += std.num.min(w, 0i64)
+    }
+    Relaxation { weights, bound, count }
+}
+
+/// The lower bound on the number of true literals.
+pub fn Relaxation.least(r: Relaxation) -> u64 {
+    ((std.num.max(r.bound, 0i64) + UNIT - 1) / UNIT).to_u64()
+}
+
+/// Adds what the relaxation implies when at most `limit` of its literals are true. This does not add the limit
+/// itself. The solver must be the one that made the relaxation.
+pub fn Solver.add_relaxed_limit(mut s: Solver, r: Relaxation, limit: u64) {
+    let most = std.num.min(limit, r.count)
+    if r.least() > most {
+        s.add_clause([])
+        return
+    }
+    let room = most.to_i64() * UNIT - r.bound
+    // The room must be a weight. A constraint with this much room is of no use.
+    if room >= std.u32.MAX.to_i64() {
+        return
+    }
+    let lits: Vec<u32> = []
+    let weights: Vec<u32> = []
+    for v in 0..r.weights.len() {
+        let w = r.weights[v]
+        if w.abs() >= LEAST_WEIGHT {
+            lits.push(v.to_u32() * 2 + (if w > 0 { 0u32 } else { 1u32 }))
+            // A literal with a larger weight must be false in any case.
+            weights.push(std.num.min(w.abs(), room + 1).to_u32())
+        }
+    }
+    s.add_at_most(lits, weights, room.to_u32())
+}

@@ -1,0 +1,105 @@
+// The search for one roster within the limits. A limit on the total is hard for the search alone, because its
+// counter does not see the preferences that must still be broken. The linear relaxation gives a lower bound.
+namespace roster
+
+// The conflicts for the first search, for each person and day. This finds most rosters with a loose limit
+// without the relaxation, which can take longer than the search.
+const FIRST_CONFLICTS: u64 = 10
+// About one second for a roster of 4 weeks.
+const ATTEMPT_CONFLICTS: u64 = 50000
+const TURN_CONFLICTS: u64 = 10000
+
+pub struct Search {
+    limits: Limits
+    /// The conflicts for the search before the relaxation.
+    first: u64
+    /// The conflicts for all attempts to find a roster near the lower bound.
+    attempts: u64 = ATTEMPT_CONFLICTS
+    /// The conflicts for the first turn in `take_turns`.
+    turn: u64 = TURN_CONFLICTS
+    /// The solver with the rules and the limits. After `run`, it has the roster, if there is one.
+    pub solver: satsolver.Solver
+}
+
+/// The limit on the total, with the lower bound from the relaxation.
+struct Target { broken: Vec<u32>, bound: satsolver.Relaxation, most: u64 }
+
+pub fn Search.new(r: Roster, all_limits: Limits) -> Search {
+    let limits = r.without_redundant_total(all_limits)
+    Search { limits, first: r.people * r.days * FIRST_CONFLICTS, solver: r.solver(limits) }
+}
+
+/// Removes a limit on the total that no roster can exceed, because it is at least the number of preferences.
+fn Roster.without_redundant_total(r: Roster, limits: Limits) -> Limits {
+    if limits.total is .Some(most) && most < r.all_broken().len() {
+        return limits
+    }
+    Limits { worst: limits.worst }
+}
+
+/// Finds a roster within the limits, or proves that there is none. Call this once.
+pub fn Search.run(mut x: Search, r: Roster) -> satsolver.Status {
+    let .Some(most) = x.limits.total else {
+        return x.solver.solve(std.u64.MAX)
+    }
+    let status = x.solver.solve(x.first)
+    if status != satsolver.Status.Unknown {
+        return status
+    }
+    let broken = r.all_broken()
+    let relaxed = x.without_total(r)
+    let bound = relaxed.relax(broken, most)
+    let target = Target { broken, bound, most }
+    let status = x.climb(r, target)
+    if status != satsolver.Status.Unknown {
+        return status
+    }
+    x.take_turns(r, target)
+}
+
+/// A new solver with the rules and the personal limit only.
+fn Search.without_total(x: Search, r: Roster) -> satsolver.Solver {
+    r.solver(Limits { worst: x.limits.worst })
+}
+
+/// Tries each total from the lower bound to the limit. A roster at the bound is also within the limit, and the
+/// constraint is strongest there. The lowest total is often equal to the bound. If it is not, each proof
+/// increases the total by one. The result is `Unknown` when the conflicts for the attempts are used.
+fn Search.climb(mut x: Search, r: Roster, target: Target) -> satsolver.Status {
+    let left = x.attempts
+    for total in target.bound.least()..=target.most {
+        // The limit on the total cannot be removed, so each total needs a new solver.
+        let s = x.without_total(r)
+        s.add_relaxed_limit(target.bound, total)
+        s.add_at_most_count(target.broken, total)
+        let status = s.solve(left)
+        if status == satsolver.Status.Sat {
+            x.solver = move s
+            return .Sat
+        }
+        if status == satsolver.Status.Unknown {
+            return .Unknown
+        }
+        left -= std.num.min(left, s.stats.conflicts)
+    }
+    .Unsat
+}
+
+/// Searches at the limit itself, with and without the constraint from the relaxation, in turns that become
+/// longer. When the bound is far below the lowest total, the constraint can make the search much slower or
+/// much faster.
+fn Search.take_turns(mut x: Search, r: Roster, target: Target) -> satsolver.Status {
+    let other = r.solver(x.limits)
+    other.add_relaxed_limit(target.bound, target.most)
+    // `solve` counts the conflicts of all its calls, so each number is the limit for a whole search.
+    let conflicts = x.turn
+    while true {
+        let status = x.solver.solve(conflicts)
+        if status != satsolver.Status.Unknown {
+            return status
+        }
+        std.mem.swap(mut x.solver, mut other)
+        conflicts += conflicts / 2 + 1
+    }
+    .Unknown
+}

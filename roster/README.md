@@ -30,6 +30,7 @@ it prints it.
 | `row.blood` | One person of a search: the literals and the fixed days |
 | `doctor.blood`, `consultant.blood`, `nurse.blood` | The rules for three groups of NHS staff |
 | `check.blood` | The final check of a roster, with its own limits |
+| `search.blood` | The search within the limits, with a lower bound for the total |
 | `improve.blood` | Large neighbourhood search that improves a roster |
 | `main.blood` | Command line |
 
@@ -133,16 +134,40 @@ seconds for seeds 1, 2 and 3. "-" means no answer within 60 s, or 300 s for 26 w
 | Weeks | Question | This solver | CP-SAT, 1 worker | CP-SAT, all cores |
 |---|---|---|---|---|
 | 1 | Rules only | 0.06, 0.05, 0.08 | 0.19, 0.12, 0.17 | 0.07, 0.06, 0.07 |
-| 1 | Highest count at the optimum | 0.04, 0.03, 0.07 | 0.39, 0.40, 0.31 | 0.08, 0.08, 0.07 |
-| 1 | Total at the optimum too | 2.7, 43.8, 1.5 | 0.19, 0.18, 0.15 | |
-| 1 | Total below the optimum (impossible) | -, -, 0.06 | 0.13, 0.13, 0.09 | |
-| 4 | Rules only | 0.44, 0.50, 0.41 | 1.0, 1.4, 0.8 | 0.27, 0.27, 0.26 |
-| 4 | Highest count at the optimum | 0.28, 0.24, 1.2 | 4.4, 5.9, 5.3 | 0.30, 0.29, 0.30 |
-| 4 | Total at the optimum too | -, 16.1, - | 7.2, 7.6, 7.3 | |
-| 4 | Total below the optimum (impossible) | -, -, - | 3.3, 13.2, 10.5 | |
+| 1 | Highest count at the optimum | 0.07, 0.05, 0.03 | 0.40, 0.42, 0.32 | 0.08, 0.08, 0.07 |
+| 1 | Total at the optimum too | 0.15, 0.18, 0.27 | 0.20, 0.19, 0.15 | |
+| 1 | Total below the optimum (impossible) | 0.13, 0.14, 0.05 | 0.13, 0.13, 0.09 | |
+| 4 | Rules only | 0.20, 0.32, 0.18 | 1.0, 1.5, 0.8 | 0.27, 0.27, 0.26 |
+| 4 | Highest count at the optimum | 0.31, 0.51, 0.43 | 4.5, 6.0, 5.3 | 0.30, 0.29, 0.30 |
+| 4 | Total at the optimum too | 1.7, 1.4, 1.2 | 7.4, 7.7, 7.4 | |
+| 4 | Total below the optimum (impossible) | 1.5, 1.2, 0.94 | 3.4, 13.4, 10.6 | |
 | 26 | Rules only | 0.5, 1.9, 1.4 | -, -, - | 45.1, 7.7, 7.8 |
 
-This solver is faster at finding valid rosters, and much slower when the total is limited.
+The results for all cores and for 26 weeks are from an earlier version.
+
+A limit on the total needs a lower bound: the preferences that must be broken in any roster. The program gets
+it from the linear relaxation of all rules, and adds it to the search as one more constraint.
+`satsolver/relax.blood` explains why the constraint is correct for any rounding error. The times above
+include this work. A total of at least the number of preferences is not a limit, so the program ignores it.
+
+```mermaid
+flowchart TD
+    A[Rules, personal limit and total] --> S[Short search at the limit]
+    S -->|roster found| D[Satisfiable]
+    S -->|impossible| F[Unsatisfiable]
+    S -->|no answer yet| B[Lower bound from the relaxation]
+    B --> C[Search with the total equal to the bound]
+    C -->|roster found| D
+    C -->|impossible, and the total is below the limit| E[Increase the total by 1]
+    E --> C
+    C -->|impossible at the limit| F
+    C -->|too many conflicts| G[Two searches at the limit take turns, with and without the bound]
+    G --> D
+    G --> F
+```
+
+For these rosters, the bound rounded up is equal to the lowest total. For resident doctors it is often lower, so
+[the results vary more](#limits).
 
 ### Minimisation
 
@@ -182,5 +207,11 @@ hours a week leaves room below the limit of 48. `roster/bench/roster_minimise.py
   roster took about 3 s for 4 weeks and 170 to 220 s for 26 weeks (seeds 1 to 3, six runs at the
   same time). With `--weekends 3`, 26 weeks had no answer after 280 s, and one roster of three for 6 weeks
   had no answer after 60 s. These rosters are possibly unsatisfiable.
-- It does not prove that a roster is optimal.
+- With a total, a roster for resident doctors can be slow. On 22 invented rosters of 2 weeks with 12 to 22 people,
+  2 had no answer in 30 s at the lowest total, and 1 had none at one below it. Before the program used the
+  lower bound, these numbers were 3 and 13. With a total of 3 above the lowest, the bound costs more than it
+  gives: the median time increased from 0.2 s to 1.0 s, and 1 roster had no answer, where all had one before.
+- With a total near the optimum, a roster of 26 weeks had no answer after 100 s (seed 1, at most 11 for each
+  person and 533, 534 or 600 in total). The relaxation alone takes 25 to 50 s for this size.
+- It does not prove that a roster is optimal. To prove it for a known total, ask for one less.
 - A roster can have at most 255 shift types.

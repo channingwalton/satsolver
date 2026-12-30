@@ -1,0 +1,157 @@
+namespace satsolver
+
+/// A small problem, and the literals of its total.
+struct Counted { f: Cnf, cs: Vec<AtMost>, total: Vec<u32> }
+
+fn random_counted(mut r: Rng, round: u64) -> Counted {
+    let n = 4 + r.below(6)
+    // Short clauses give many pairs, and sometimes fixed variables.
+    let f = random_cnf(mut r, n, r.below(n * 3), 1 + round % 3, 3)
+    let cs: Vec<AtMost> = []
+    for _k in 0..r.below(4) {
+        let size = 2 + r.below(n - 1)
+        cs.push(random_at_most(mut r, n, size, 1 + (round % 2) * 6))
+    }
+    let total: Vec<u32> = []
+    for v in 0..n {
+        let kind = r.below(4)
+        if kind < 3 {
+            total.push((v * 2 + kind % 2).to_u32())
+        }
+    }
+    Counted { f, cs, total }
+}
+
+fn values_of(bits: u64, n: u64) -> Vec<bool> {
+    [((bits >> v) & 1) == 1 for v in 0..n]
+}
+
+fn count_true(lits: Vec<u32>, model: Vec<bool>) -> u64 {
+    let n: u64 = 0
+    for l in lits {
+        if model[var_of(l)] == is_positive(l) {
+            n += 1
+        }
+    }
+    n
+}
+
+/// The least total of all solutions, or `None` without a solution. Fails if `x` does not permit a solution.
+fn Counted.check_all(p: Counted, x: Relaxation) -> Option<u64> {
+    let best: Option<u64> = .None
+    for bits in 0..(1u64 << p.f.nvars) {
+        let model = values_of(bits, p.f.nvars)
+        if all_hold(p.f, p.cs, model) {
+            let n = count_true(p.total, model)
+            assert x.permits(model, n)
+            best = .Some(std.num.min(n, best ?? n))
+        }
+    }
+    best
+}
+
+/// Reports whether this assignment, with this total, obeys the new constraint with the limit `total`.
+fn Relaxation.permits(x: Relaxation, model: Vec<bool>, total: u64) -> bool {
+    let sum: i64 = 0
+    for v in 0..model.len() {
+        if model[v] == (x.weights[v] > 0) {
+            sum += x.weights[v].abs()
+        }
+    }
+    sum <= total.to_i64() * UNIT - x.bound
+}
+
+test "the relaxation permits each solution, for good prices and for random prices" {
+    let r = Rng { x: 90210 }
+    let exact: u64 = 0
+    let solved: u64 = 0
+    for round in 0..3000u64 {
+        let p = random_counted(mut r, round)
+        let s = load(p.f, p.cs, round % 4 < 2)
+        let x = s.relax(p.total, std.u64.MAX >> 1)
+        let best = p.check_all(x)
+        if best is .Some(least) {
+            assert x.least() <= least
+            solved += 1
+            if x.least() == least && least > 0 {
+                exact += 1
+            }
+        }
+        // The proof must not depend on the prices.
+        let m = s.rows()
+        let prices = m.whole_prices([r.below(4000).to_f64() / 1000.0 - 1.0 for _i in 0..m.len()])
+        if s.ok {
+            let costs: Vec<i64> = Vec.filled(p.f.nvars, 0i64)
+            let constant = s.costs_of(p.total, mut costs)
+            let y = m.combine(costs, constant, prices, p.total.len())
+            let _ = p.check_all(y)
+        }
+    }
+    assert solved > 1000 && exact > 300
+}
+
+test "a limit with a relaxation agrees with brute force" {
+    let r = Rng { x: 777 }
+    let no: u64 = 0
+    let yes: u64 = 0
+    for round in 0..1500u64 {
+        let p = random_counted(mut r, round)
+        let best = p.check_all(Relaxation { weights: Vec.filled(p.f.nvars, 0i64), bound: 0, count: 0 })
+        for limit in 0..p.total.len() + 2 {
+            let s = load(p.f, p.cs, round % 4 < 2)
+            let x = s.relax(p.total, limit)
+            s.add_relaxed_limit(x, limit)
+            s.add_at_most_count(p.total, limit)
+            let possible = if best is .Some(least) { least <= limit } else { false }
+            assert s.solve(std.u64.MAX) == (if possible { Status.Sat } else { Status.Unsat })
+            if possible {
+                assert all_hold(p.f, p.cs, s.model()) && count_true(p.total, s.model()) <= limit
+                yes += 1
+            } else {
+                no += 1
+            }
+        }
+    }
+    assert yes > 1000 && no > 1000
+}
+
+test "literals that exclude each other in pairs count as one group" {
+    // At most one of ten variables is true, so nine are false. The pairs alone prove only five.
+    let s = Solver.new(10)
+    for a in 0..10u32 {
+        for b in 0..a {
+            s.add_clause([a * 2 + 1, b * 2 + 1])
+        }
+    }
+    let x = s.relax([v * 2 + 1 for v in 0..10u32], 100)
+    assert x.least() == 9
+    s.add_relaxed_limit(x, 8)
+    assert s.solve(std.u64.MAX) == Status.Unsat
+}
+
+test "fixed literals are a part of the total" {
+    let s = Solver.new(3)
+    s.add_clause([0u32])
+    s.add_clause([3u32])
+    assert s.relax([0u32, 2, 4], 3).least() == 1
+    assert s.relax([0u32, 3, 4], 3).least() == 2
+    assert s.relax([], 3).least() == 0
+    // The clause needs one of the two literals that are not fixed.
+    let t = Solver.new(3)
+    t.add_clause([0u32, 2, 4])
+    t.add_clause([1u32])
+    assert t.relax([0u32, 2, 4], 3).least() == 1
+}
+
+test "prices that are not useful numbers do not overflow" {
+    let m = Rows {}
+    m.add([0i8, 0], [0u32], [std.u32.MAX], std.u32.MAX.to_i64())
+    m.add([0i8, 0], [1u32], [1], 0)
+    for bad in [std.f64.INFINITY, std.f64.NAN, std.f64.NEG_INFINITY, std.f64.MAX] {
+        let prices = m.whole_prices([bad, bad])
+        assert prices[0] >= 0 && prices[1] >= 0
+        // One is the only solution: its total is one.
+        let x = m.combine([1i64], 0, prices, 1)
+        assert x.permits([true], 1) && x.least() <= 1
+    }
+}
