@@ -1,0 +1,21 @@
+namespace roster
+
+test "the search and the final check average the hours over the same period" {
+    // Weeks of 50 hours, then weeks of 40 hours, and 30 hours in the last week of the period. `most` weeks
+    // of 50 hours are permitted. One more breaks the limit, but not over a period that is a week longer.
+    // Over a period that is a week shorter, `most` weeks already break it.
+    for (rules, weeks, most) in [(Rules.WorkingTime, 17u64, 14u64), (Rules.Consultant, 17u64, 14u64), (Rules.Nurse, 17u64, 14u64), (Rules.ResidentDoctor { weekends: 3 }, 26u64, 21u64)] {
+        for long in [most, most + 1] {
+            let row: Vec<u8> = []
+            for w in 0..weeks + 1 {
+                let shifts = if w == weeks - 1 { 3u64 } else if w < long { 5u64 } else { 4u64 }
+                for d in 0..7u64 {
+                    row.push(if d < shifts { 0u8 } else { 1u8 })
+                }
+            }
+            let x = one_person(row, [Shift { start: 540, end: 1140 }], rules)
+            assert x.accepts(row, Limits {}) == (long == most)
+            assert searched(x) == (long == most)
+        }
+    }
+}

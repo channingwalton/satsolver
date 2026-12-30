@@ -86,20 +86,31 @@ fn Roster.add_group_rules(r: Roster, mut s: satsolver.Solver, x: Row) {
     }
 }
 
-/// The number of weekly rests in a break of this many minutes. Only the final check uses this.
+// ---- The final check ----
+// These functions have their own limits. The final check must not use the functions above.
+
+/// The number of weekly rests in a break of this many minutes.
 fn Rules.weekly_rests(rules: Rules, minutes: u64) -> u64 {
     match rules {
         // One for each 24 hours after the first 11 hours.
-        .WorkingTime | .ResidentDoctor(_) | .Consultant => (std.num.max(minutes, DAILY_REST) - DAILY_REST) / DAY,
-        .Nurse => minutes / NURSE_REST,
+        .WorkingTime | .ResidentDoctor(_) | .Consultant => (std.num.max(minutes, 11 * 60) - 11 * 60) / (24 * 60),
+        .Nurse => minutes / (35 * 60),
     }
 }
 
-/// Checks the rules that only this group has, for one person. Only the final check uses this.
-fn Roster.accepts_group(r: Roster, person: u64, plan: Vec<u8>) -> bool {
+/// The longest period for the average hours, in weeks.
+fn Rules.reference_weeks(rules: Rules) -> u64 {
+    match rules {
+        .WorkingTime | .Consultant | .Nurse => 17,
+        .ResidentDoctor(_) => 26,
+    }
+}
+
+/// Checks the rules that only this group has, for the shifts of one person.
+fn Roster.accepts_group(r: Roster, person: u64, works: Vec<Work>) -> bool {
     match r.rules {
         .WorkingTime | .Nurse => true,
-        .ResidentDoctor { weekends } => r.accepts_doctor(person, plan, weekends),
-        .Consultant => r.accepts_consultant(person, plan),
+        .ResidentDoctor { weekends } => r.accepts_doctor(works, weekends),
+        .Consultant => r.agrees(person) || accepts_plain_time(works),
     }
 }

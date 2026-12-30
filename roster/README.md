@@ -29,6 +29,7 @@ it prints it.
 | `rules.blood` | The groups of staff, and everything that depends on the group |
 | `row.blood` | One person of a search: the literals and the fixed days |
 | `doctor.blood`, `consultant.blood`, `nurse.blood` | The rules for three groups of NHS staff |
+| `check.blood` | The final check of a roster, with its own limits |
 | `improve.blood` | Large neighbourhood search that improves a roster |
 | `main.blood` | Command line |
 

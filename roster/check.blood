@@ -1,0 +1,129 @@
+// The final check of a plan. Like `check` in `bench/roster.py`, it works from clock times, and shares no
+// rule code and no limits with the search. Thus it can find an error in the rules of the search.
+namespace roster
+
+/// Reports whether `plan` obeys the rules and the limits.
+pub fn Roster.accepts(r: Roster, plan: Vec<u8>, limits: Limits) -> bool {
+    if !r.accepts_cover(plan) {
+        return false
+    }
+    for p in 0..r.people {
+        if !r.accepts_person(p, plan) {
+            return false
+        }
+    }
+    limits.permit(r.broken_counts(plan))
+}
+
+/// Checks that each number in the plan is a shift or a day off, and that each shift has its people.
+fn Roster.accepts_cover(r: Roster, plan: Vec<u8>) -> bool {
+    let kinds = r.shifts.len()
+    let have: Vec<u64> = Vec.filled(r.days * kinds, 0u64)
+    for at in 0..r.people * r.days {
+        let k = plan[at].to_u64()
+        if k > kinds {
+            return false
+        }
+        if k < kinds {
+            have[at % r.days * kinds + k] += 1
+        }
+    }
+    have == r.cover
+}
+
+/// Checks the highest count and the total of the broken preferences.
+fn Limits.permit(limits: Limits, counts: Vec<u64>) -> bool {
+    let worst: u64 = 0
+    let total: u64 = 0
+    for n in counts {
+        worst = std.num.max(worst, n)
+        total += n
+    }
+    worst <= (limits.worst ?? std.u64.MAX) && total <= (limits.total ?? std.u64.MAX)
+}
+
+/// The start and the end of one shift of a person. Day `d` starts at minute `d * DAY`.
+@derive(Copy)
+struct Work { start: u64, end: u64 }
+
+fn Roster.works(r: Roster, person: u64, plan: Vec<u8>) -> Vec<Work> {
+    let works: Vec<Work> = []
+    for d in 0..r.days {
+        let k = plan[person * r.days + d].to_u64()
+        if k < r.shifts.len() {
+            works.push(Work { start: d * DAY + r.shifts[k].start, end: d * DAY + r.shifts[k].end })
+        }
+    }
+    works
+}
+
+/// Checks all rules for one person.
+fn Roster.accepts_person(r: Roster, person: u64, plan: Vec<u8>) -> bool {
+    let works = r.works(person, plan)
+    // The daily rest comes first: the other checks need shifts that do not overlap.
+    accepts_daily_rest(works) && r.accepts_weekly_rest(works) && r.accepts_hours(works) && r.accepts_group(person, works)
+}
+
+/// Checks that there are 11 hours between shifts.
+fn accepts_daily_rest(works: Vec<Work>) -> bool {
+    for i in 1..std.num.max(works.len(), 1) {
+        if works[i].start < works[i - 1].end + 11 * 60 {
+            return false
+        }
+    }
+    true
+}
+
+/// The time between two shifts. Day `d` starts at minute `(d + 1) * DAY`, because there is no work on
+/// the day before the roster.
+@derive(Copy)
+struct Break { start: u64, end: u64 }
+
+/// The breaks before, between and after the shifts. There is no work on the day after the roster.
+fn breaks_between(works: Vec<Work>, days: u64) -> Vec<Break> {
+    let breaks: Vec<Break> = []
+    let start: u64 = 0
+    for w in works {
+        breaks.push(Break { start, end: w.start + DAY })
+        start = w.end + DAY
+    }
+    // The last shift can end at any time.
+    breaks.push(Break { start, end: std.num.max(start, (days + 2) * DAY) })
+    breaks
+}
+
+/// Checks that there are two weekly rests in each fortnight, and one in a last single week.
+fn Roster.accepts_weekly_rest(r: Roster, works: Vec<Work>) -> bool {
+    let need = [std.num.min(14u64, r.days - w * 14) / 7 for w in 0..(r.days + 13) / 14]
+    for b in breaks_between(works, r.days) {
+        // Each rest must be in one fortnight and counts once, so the earliest fortnight takes only what
+        // it needs.
+        let left = r.rules.weekly_rests(b.end - b.start)
+        for w in 0..need.len() {
+            let from = std.num.max(b.start, (w * 14 + 1) * DAY)
+            let to = std.num.min(b.end, (std.num.min(w * 14 + 14, r.days) + 1) * DAY)
+            let room = (std.num.max(from, to) - from) / DAY
+            let used = std.num.min(left, std.num.min(room, need[w]))
+            left -= used
+            need[w] -= used
+        }
+    }
+    need.all { n => n == 0 }
+}
+
+/// Checks the average of 48 hours a week in each reference period. A shift counts on its first day.
+fn Roster.accepts_hours(r: Roster, works: Vec<Work>) -> bool {
+    let span = std.num.min(r.days, r.rules.reference_weeks() * 7)
+    for first in 0..r.days - span + 1 {
+        let minutes: u64 = 0
+        for w in works {
+            if w.start >= first * DAY && w.start < (first + span) * DAY {
+                minutes += w.end - w.start
+            }
+        }
+        if minutes * 7 > span * 48 * 60 {
+            return false
+        }
+    }
+    true
+}
