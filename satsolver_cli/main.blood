@@ -16,9 +16,51 @@ fn render_model(model: Vec<bool>) -> std.bytes.Bytes {
 
 const USAGE: str = "usage: satsolver FILE.cnf [--quiet]"
 
+/// Reads a formula. The result is `None` if the file is not correct, after a message with the line.
+fn read_formula(path: str) -> Option<satsolver.Cnf> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    try { .Some(satsolver.parse_dimacs(std.sys.Fs.read(path)?)?) } catch {
+        satsolver.DimacsError { line, problem } => {
+            std.sys.Stdio.eprintln("${path}:${line}: ${problem}")
+            .None
+        }
+        _ => ?
+    }
+}
+
+fn print_stats(st: satsolver.Stats) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("c conflicts ${st.conflicts} decisions ${st.decisions} propagations ${st.propagations}\n")?
+    std.sys.Stdio.write_out("c restarts ${st.restarts} reductions ${st.reductions} vivified ${st.vivified}/${st.vivify_tried} subsumed ${st.subsumed} strengthened ${st.strengthened} walks ${st.walks} min ${st.walk_min}\n")?
+}
+
+/// Checks and prints the answer. Returns the exit status.
+fn print_answer(f: satsolver.Cnf, a: satsolver.Answer, quiet: bool) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    match a.status {
+        .Sat => {
+            if !f.satisfied_by(a.model) {
+                std.sys.Stdio.eprintln("internal error: the model does not satisfy the formula")
+                return 3
+            }
+            std.sys.Stdio.write_out("s SATISFIABLE\n")?
+            if !quiet {
+                std.sys.Stdio.write_out(render_model(a.model).view_of())?
+            }
+            10
+        }
+        .Unsat => {
+            std.sys.Stdio.write_out("s UNSATISFIABLE\n")?
+            20
+        }
+        .Unknown => {
+            std.sys.Stdio.write_out("s UNKNOWN\n")?
+            0
+        }
+    }
+}
+
 /// Usage: satsolver FILE.cnf [--quiet]
-/// Exit status: 10 satisfiable, 20 unsatisfiable, 0 unknown, 2 usage error, 3 wrong model.
-pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
+/// Exit status: 10 satisfiable, 20 unsatisfiable, 0 unknown, 1 unreadable or incorrect file, 2 usage error,
+/// 3 wrong model.
+pub fn main() -> u8 fails { std.sys.IoError } {
     provide { std.sys.Host } {
         let args = std.os.args()
         if args.len() == 0 {
@@ -27,34 +69,14 @@ pub fn main() -> u8 fails { std.sys.IoError, std.Malformed } {
         }
         let quiet = args.len() > 1 && args[1] == "--quiet"
         let t0 = std.perf.now_ns()
-        let f = satsolver.parse_dimacs(std.sys.Fs.read(args[0])?)?
+        let .Some(f) = read_formula(args[0])? else {
+            return 1
+        }
         let t1 = std.perf.now_ns()
         let a = satsolver.solve(f, std.u64.MAX)
         let t2 = std.perf.now_ns()
-        let st = a.stats
         std.sys.Stdio.write_out("c parse_ms ${(t1 - t0) / 1000000}\nc solve_us ${(t2 - t1) / 1000}\nc simplify_us ${a.simplify_ns / 1000}\n")?
-        std.sys.Stdio.write_out("c conflicts ${st.conflicts} decisions ${st.decisions} propagations ${st.propagations}\n")?
-        std.sys.Stdio.write_out("c restarts ${st.restarts} reductions ${st.reductions} vivified ${st.vivified}/${st.vivify_tried} subsumed ${st.subsumed} strengthened ${st.strengthened} walks ${st.walks} min ${st.walk_min}\n")?
-        match a.status {
-            .Sat => {
-                if !f.satisfied_by(a.model) {
-                    std.sys.Stdio.eprintln("internal error: the model does not satisfy the formula")
-                    return 3
-                }
-                std.sys.Stdio.write_out("s SATISFIABLE\n")?
-                if !quiet {
-                    std.sys.Stdio.write_out(render_model(a.model).view_of())?
-                }
-                10
-            }
-            .Unsat => {
-                std.sys.Stdio.write_out("s UNSATISFIABLE\n")?
-                20
-            }
-            .Unknown => {
-                std.sys.Stdio.write_out("s UNKNOWN\n")?
-                0
-            }
-        }
+        print_stats(a.stats)?
+        print_answer(f, a, quiet)?
     }
 }

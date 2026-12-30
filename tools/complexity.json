@@ -1,6 +1,4 @@
 {
-  "roster.Roster.accepts": 14,
-  "roster.Roster.accepts_times": 16,
   "satsolver.Simplifier.add": 11,
   "satsolver.Simplifier.probe": 12,
   "satsolver.Simplifier.representatives": 20,
@@ -17,6 +15,5 @@
   "satsolver.Solver.solve": 16,
   "satsolver.Solver.walk": 15,
   "satsolver.Solver.write_reason": 15,
-  "satsolver.Walker.from_solver": 14,
-  "satsolver.parse_dimacs": 26
+  "satsolver.Walker.from_solver": 14
 }

@@ -31,7 +31,7 @@ v -1 -2 3 0
 |---|---|
 | 10 | Satisfiable |
 | 20 | Unsatisfiable |
-| 1 | The file cannot be read or parsed |
+| 1 | The file cannot be read or parsed. For a parse error, the message has the line number |
 | 2 | Usage error |
 | 3 | Internal error: the assignment does not satisfy the formula |
 

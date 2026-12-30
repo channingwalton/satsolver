@@ -48,14 +48,40 @@ pub fn Cnf.satisfied_by(f: Cnf, model: Vec<bool>) -> bool {
     true
 }
 
+/// The line of a DIMACS file that is not correct, from 1, and what is wrong with it.
+pub struct DimacsError { pub line: u64, pub problem: str }
+
+const MOST_VARIABLES: u64 = 1000000000
+
+/// The error for the text at the position `at`.
+@cold
+fn error_at(text: [u8], at: u64, problem: str) -> DimacsError {
+    let line: u64 = 1
+    for i in 0..std.num.min(at, text.len()) {
+        if text[i] == '\n' {
+            line += 1
+        }
+    }
+    DimacsError { line, problem: problem.clone() }
+}
+
 priv fn is_space(c: u8) -> bool {
-    c == 32 || (c >= 9 && c <= 13)
+    c == ' ' || (c >= '\t' && c <= '\r')
 }
 
 /// The position of the first byte at or after `start` that is not a space, or of the end of the line.
 priv fn skip_blanks(text: [u8], start: u64) -> u64 {
     let i = start
-    while i < text.len() && text[i] != 10 && is_space(text[i]) {
+    while i < text.len() && text[i] != '\n' && is_space(text[i]) {
+        i += 1
+    }
+    i
+}
+
+/// The position of the end of the line at or after `start`.
+fn line_end(text: [u8], start: u64) -> u64 {
+    let i = start
+    while i < text.len() && text[i] != '\n' {
         i += 1
     }
     i
@@ -64,79 +90,94 @@ priv fn skip_blanks(text: [u8], start: u64) -> u64 {
 @derive(Copy)
 struct Number { value: u64, end: u64 }
 
-/// Reads the number at `start`: at most ten digits and at most 1000000000, with a space or the end
-/// of the text after it.
-priv fn number_at(text: [u8], start: u64) -> Number fails { std.Malformed } {
+/// Reads the number at `start`: at most ten digits and at most `MOST_VARIABLES`, with a space or the
+/// end of the text after it.
+@inline(always)
+priv fn number_at(text: [u8], start: u64) -> Number fails { DimacsError } {
     let i = start
     let value: u64 = 0
-    while i < text.len() && text[i] >= 48 && text[i] <= 57 && i - start < 10 {
-        value = value * 10 + (text[i] - 48).to_u64()
+    while i < text.len() && text[i] >= '0' && text[i] <= '9' && i - start < 10 {
+        value = value * 10 + (text[i] - '0').to_u64()
         i += 1
     }
-    if i == start || (i < text.len() && !is_space(text[i])) || value > 1000000000 {
-        fail std.Malformed { at: i }
+    if i == start || (i < text.len() && !is_space(text[i])) || value > MOST_VARIABLES {
+        fail error_at(text, start, "expected a whole number of at most ${MOST_VARIABLES}")
     }
     Number { value, end: i }
+}
+
+/// The numbers of the line "p cnf VARIABLES CLAUSES", and the end of the line.
+@derive(Copy)
+struct Header { variables: u64, clauses: u64, end: u64 }
+
+/// Reads the header that has its "p" at `start`.
+fn header_at(text: [u8], start: u64) -> Header fails { DimacsError } {
+    let word = skip_blanks(text, start + 1)
+    let after = word + 3
+    if word == start + 1 || after >= text.len() || text[word..after] != std.bytes.of_str("cnf").view_of() || !is_space(text[after]) {
+        fail error_at(text, start, "expected a header \"p cnf VARIABLES CLAUSES\"")
+    }
+    let variables = number_at(text, skip_blanks(text, after))?
+    let clauses = number_at(text, skip_blanks(text, variables.end))?
+    let end = skip_blanks(text, clauses.end)
+    if end != line_end(text, end) {
+        fail error_at(text, end, "expected the end of the line after the header")
+    }
+    Header { variables: variables.value, clauses: clauses.value, end }
+}
+
+/// Reads the literal, or the 0 that ends a clause, at `start`. Returns the position after it.
+@inline(always)
+fn Cnf.read_literal(mut f: Cnf, text: [u8], start: u64) -> u64 fails { DimacsError } {
+    let negative = text[start] == '-'
+    let number = number_at(text, if negative { start + 1 } else { start })?
+    if number.value == 0 {
+        f.end_clause()
+    } else {
+        f.nvars = std.num.max(f.nvars, number.value)
+        let l = (number.value - 1).to_u32() * 2
+        f.lits.push(if negative { l + 1 } else { l })
+    }
+    number.end
+}
+
+/// Checks that the end of the text is also the end of the formula.
+fn Cnf.check_complete(f: Cnf, text: [u8], header: Option<Header>) fails { DimacsError } {
+    if f.lits.len() != f.starts[f.starts.len() - 1] {
+        fail error_at(text, text.len(), "expected a 0 at the end of the last clause")
+    }
+    if header is .Some(h) {
+        if f.len() < h.clauses {
+            fail error_at(text, text.len(), "expected ${h.clauses} clauses, found ${f.len()}")
+        }
+    }
 }
 
 /// Parses DIMACS CNF text. The header is optional, but a header must be complete, because a file can
 /// be cut off there too. Variables above the declared count increase the count. Fewer clauses
 /// than the declared count are an error, because the file is then probably cut off.
-pub fn parse_dimacs(text: [u8]) -> Cnf fails { std.Malformed } {
+pub fn parse_dimacs(text: [u8]) -> Cnf fails { DimacsError } {
     let f = Cnf.new(0)
-    let n = text.len()
-    let declared: u64 = 0
-    let header = false
+    let header: Option<Header> = .None
     let i: u64 = 0
-    while i < n {
-        let c = text[i]
-        if is_space(c) {
-            i += 1
-        } else if c == 99 {
-            while i < n && text[i] != 10 {
-                i += 1
+    while i < text.len() {
+        match text[i] {
+            c if is_space(c) => i += 1
+            'c' => i = line_end(text, i)
+            'p' => {
+                if header.is_some() || f.lits.len() > 0 || f.len() > 0 {
+                    fail error_at(text, i, "expected only one header, before the clauses")
+                }
+                let h = header_at(text, i)?
+                f.nvars = h.variables
+                i = h.end
+                header = .Some(h)
             }
-        } else if c == 112 {
-            // The one header comes before the clauses.
-            if header || f.nvars > 0 || f.len() > 0 {
-                fail std.Malformed { at: i }
-            }
-            header = true
-            let word = skip_blanks(text, i + 1)
-            // The word is "cnf".
-            if word == i + 1 || word + 3 >= n || text[word] != 99 || text[word + 1] != 110 || text[word + 2] != 102 || !is_space(text[word + 3]) {
-                fail std.Malformed { at: word }
-            }
-            let vars = number_at(text, skip_blanks(text, word + 3))?
-            let clauses = number_at(text, skip_blanks(text, vars.end))?
-            f.nvars = vars.value
-            declared = clauses.value
-            i = skip_blanks(text, clauses.end)
-            if i < n && text[i] != 10 {
-                fail std.Malformed { at: i }
-            }
-        } else if c == 37 {
             // SATLIB files end with a "%" line that is not part of the formula.
-            i = n
-        } else {
-            let neg = c == 45
-            if neg {
-                i += 1
-            }
-            let number = number_at(text, i)?
-            let value = number.value
-            i = number.end
-            if value == 0 {
-                f.end_clause()
-            } else {
-                f.nvars = std.num.max(f.nvars, value)
-                let l = (value - 1).to_u32() * 2
-                f.lits.push(if neg { l + 1 } else { l })
-            }
+            '%' => break
+            _ => i = f.read_literal(text, i)?
         }
     }
-    if f.lits.len() != f.starts[f.starts.len() - 1] || f.len() < declared {
-        fail std.Malformed { at: n }
-    }
+    f.check_complete(text, header)?
     f
 }

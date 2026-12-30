@@ -23,3 +23,19 @@ test "a formula header has two whole numbers and nothing else" {
     // The header is optional.
     assert cnf_parses("1 0\n")
 }
+
+/// The line and the text of the error in this formula.
+fn cnf_problem(text: str) -> str {
+    try { let _ = parse_dimacs(std.bytes.of_str(text).view_of())?; "" } catch { DimacsError { line, problem } => "${line}: ${problem}" }
+}
+
+test "a formula error has the line and the problem" {
+    assert cnf_problem("p cnf 1 1\n1 0\n") == ""
+    assert cnf_problem("c hi\np cnf 1\n") == "2: expected a whole number of at most 1000000000"
+    assert cnf_problem("c hi\np dnf 1 1\n") == "2: expected a header \"p cnf VARIABLES CLAUSES\""
+    assert cnf_problem("p cnf 1 1 1\n") == "1: expected the end of the line after the header"
+    assert cnf_problem("1 0\np cnf 1 1\n") == "2: expected only one header, before the clauses"
+    assert cnf_problem("p cnf 1 1\n1 0\n-x 0\n") == "3: expected a whole number of at most 1000000000"
+    assert cnf_problem("p cnf 1 1\n1") == "2: expected a 0 at the end of the last clause"
+    assert cnf_problem("p cnf 1 2\n1 0") == "2: expected 2 clauses, found 1"
+}
