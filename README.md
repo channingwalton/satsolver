@@ -23,7 +23,7 @@ The repository is a Blood workspace with three packages:
 
 ## Build and test
 
-You need the Blood compiler. This project was developed with version 0.0.26. Run these commands from
+You need the Blood compiler. This project was developed with version 0.0.28. Run these commands from
 this folder:
 
 ```sh

@@ -216,7 +216,7 @@ test "a weekly rest counts in one fortnight only" {
         if spare {
             row[2] = 4
         }
-        let text = base
+        let text = base.clone()
         for d in 0..28u64 {
             if row[d] < 4 {
                 text = "${text}cover ${d} ${row[d]} 1\n"
