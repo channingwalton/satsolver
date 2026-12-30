@@ -307,6 +307,9 @@ fn Roster.add_hours(r: Roster, mut s: satsolver.Solver, x: Row) {
 pub fn Roster.solver(r: Roster, limits: Limits) -> satsolver.Solver {
     let b = r.whole()
     let s = r.block_solver(b, [])
+    if !r.passes_group_count() {
+        s.add_clause([])
+    }
     if limits.worst is .Some(most) {
         for p in 0..r.people {
             s.add_at_most_count(r.broken(b, p), most)

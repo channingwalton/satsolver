@@ -86,6 +86,15 @@ fn Roster.add_group_rules(r: Roster, mut s: satsolver.Solver, x: Row) {
     }
 }
 
+/// Reports whether a quick count for all people together permits a roster. `false` is a proof that there is
+/// none.
+fn Roster.passes_group_count(r: Roster) -> bool {
+    match r.rules {
+        .WorkingTime | .Consultant | .Nurse => true,
+        .ResidentDoctor { weekends } => r.has_enough_weekends(weekends),
+    }
+}
+
 // ---- The final check ----
 // These functions have their own limits. The final check must not use the functions above.
 
