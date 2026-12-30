@@ -1,0 +1,59 @@
+namespace roster
+
+/// Searches with the relaxation, with this many conflicts for the attempts and the first turn. Checks the roster.
+fn found(r: Roster, limits: Limits, attempts: u64, turn: u64) -> bool {
+    let x = Search.new(r, limits)
+    x.first = 0
+    x.attempts = attempts
+    x.turn = turn
+    if x.run(r) != satsolver.Status.Sat {
+        return false
+    }
+    assert r.accepts(r.plan(x.solver), limits)
+    true
+}
+
+test "the search with a bound agrees with the plain search" {
+    let r = Rng { x: 4711 }
+    let yes: u64 = 0
+    let no: u64 = 0
+    for round in 0..24u64 {
+        let x = if round % 2 == 0 { random_roster(mut r, 7) } else { random_long_roster(mut r, 7) }
+        let worst: Option<u64> = if round % 3 == 0 { .Some(3) } else { .None }
+        let least: u64 = 0
+        while least < 42 && !possible(x, Limits { worst, total: .Some(least) }) {
+            least += 1
+        }
+        for total in least.saturating_sub(3)..least + 4 {
+            let limits = Limits { worst, total: .Some(total) }
+            let expected = possible(x, limits)
+            assert found(x, limits, ATTEMPT_CONFLICTS, TURN_CONFLICTS) == expected
+            // Without conflicts, each attempt stops, and the two searches take short turns.
+            assert found(x, limits, 0, 1) == expected
+            if expected { yes += 1 } else { no += 1 }
+        }
+    }
+    assert yes > 60 && no > 40
+}
+
+test "a total of at least the number of preferences bypasses the relaxation" {
+    let r = Rng { x: 4711 }
+    for round in 0..8u64 {
+        let x = random_long_roster(mut r, 7)
+        let count = x.all_broken().len()
+        let worst: Option<u64> = if round % 2 == 0 { .Some(3) } else { .None }
+        let plain = Search.new(x, Limits { worst })
+        let expected = plain.run(x)
+        for total in [count, count + 1, std.u64.MAX] {
+            let y = Search.new(x, Limits { worst, total: .Some(total) })
+            // Without conflicts for the first search, a limit on the total always reaches the relaxation.
+            y.first = 0
+            assert y.limits.total.is_none()
+            assert y.run(x) == expected
+            assert y.solver.stats.decisions == plain.solver.stats.decisions
+            assert y.solver.stats.propagations == plain.solver.stats.propagations
+        }
+        // One less is a real limit.
+        assert Search.new(x, Limits { worst, total: .Some(count - 1) }).limits.total == .Some(count - 1)
+    }
+}

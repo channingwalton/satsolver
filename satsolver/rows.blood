@@ -1,0 +1,148 @@
+// The root constraints of a search as one matrix. Each row is a sum of variables with coefficients that
+// is at most a bound, where a true variable counts as 1. The bound for a total (`relax.blood`) uses it.
+namespace satsolver
+
+struct Rows {
+    // The terms of row `i` are at `starts[i]..starts[i + 1]`.
+    starts: Vec<u64> = [0u64]
+    vars: Vec<u32> = []
+    coefs: Vec<i64> = []
+    bounds: Vec<i64> = []
+}
+
+fn Rows.len(m: Rows) -> u64 {
+    m.bounds.len()
+}
+
+/// Adds the row "the weights of the true literals sum to at most `bound`". `vals` has the fixed literals,
+/// which become a part of the bound.
+fn Rows.add(mut m: Rows, vals: [i8], lits: [u32], weights: [u32], bound: i64) {
+    let left = bound
+    for k in 0..lits.len() {
+        let w = weights[k].to_i64()
+        let val = vals[lits[k].to_u64()]
+        if val > 0 {
+            left -= w
+        } else if val == 0 {
+            // A negated literal is one minus its variable.
+            if !is_positive(lits[k]) {
+                left -= w
+            }
+            m.vars.push(lits[k] >> 1)
+            m.coefs.push(if is_positive(lits[k]) { w } else { 0 - w })
+        }
+    }
+    m.starts.push(m.vars.len())
+    m.bounds.push(left)
+}
+
+/// The largest coefficient of row `i`, or its bound if that is larger, without signs. At least 1.
+fn Rows.largest(m: Rows, i: u64) -> i64 {
+    let most = std.num.max(1i64, m.bounds[i].abs())
+    for t in m.starts[i]..m.starts[i + 1] {
+        most = std.num.max(most, m.coefs[t].abs())
+    }
+    most
+}
+
+/// The rows of all input clauses and counting constraints. The search must be at level zero.
+fn Solver.rows(s: Solver) -> Rows {
+    let m = Rows {}
+    let pairs = Pairs.new(s.nvars)
+    let ones: Vec<u32> = []
+    for c in s.clauses {
+        if (s.arena[c.to_u64() + 1] & DELETED) != 0 || s.satisfied_at_root(c) {
+            continue
+        }
+        let negated: Vec<u32> = [l ^ 1 for l in clause_lits(s.arena, c)]
+        if negated.len() == 2 {
+            pairs.add(negated[0], negated[1])
+            continue
+        }
+        while ones.len() < negated.len() {
+            ones.push(1)
+        }
+        m.add(s.vals, negated, ones, negated.len().to_i64() - 1)
+    }
+    for group in pairs.groups() {
+        let weights: Vec<u32> = Vec.filled(group.len(), 1u32)
+        m.add(s.vals, group, weights, 1)
+    }
+    for i in 0..s.linear.len() {
+        let from = s.linear.starts[i]
+        let to = s.linear.starts[i + 1]
+        m.add(s.vals, s.linear.lits.view_of()[from..to], s.linear.weights.view_of()[from..to], s.linear.bounds[i].to_i64())
+    }
+    move m
+}
+
+/// The pairs of literals that cannot both be true. As single rows they give a very weak bound, so
+/// `groups` merges them into sets of literals of which at most one can be true.
+struct Pairs {
+    // The partners of each literal.
+    near: Vec<Vec<u32>>
+}
+
+fn Pairs.new(nvars: u64) -> Pairs {
+    let near: Vec<Vec<u32>> = Vec.with_capacity(nvars * 2)
+    for _l in 0..nvars * 2 {
+        near.push([])
+    }
+    Pairs { near }
+}
+
+fn Pairs.add(mut p: Pairs, a: u32, b: u32) {
+    p.near[a.to_u64()].push(b)
+    p.near[b.to_u64()].push(a)
+}
+
+/// Reports whether `x` excludes each literal of `group`.
+fn Pairs.excludes_all(p: Pairs, x: u32, group: Vec<u32>) -> bool {
+    for y in group {
+        if !p.near[x.to_u64()].contains(y) {
+            return false
+        }
+    }
+    true
+}
+
+/// Sets of literals of which at most one can be true. Each pair is in at least one set.
+fn Pairs.groups(p: Pairs) -> Vec<Vec<u32>> {
+    let out: Vec<Vec<u32>> = []
+    // For each literal, the literals that share a set with it.
+    let covered: Vec<Vec<u32>> = []
+    for _l in 0..p.near.len() {
+        covered.push([])
+    }
+    for a in 0..p.near.len() {
+        for b in p.near[a] {
+            if b.to_u64() < a || covered[a].contains(b) {
+                continue
+            }
+            let group = p.grow(a.to_u32(), b)
+            cover(group, mut covered)
+            out.push(move group)
+        }
+    }
+    move out
+}
+
+/// Records for each literal of `group` that it shares a set with the others.
+fn cover(group: Vec<u32>, mut covered: Vec<Vec<u32>>) {
+    for x in group {
+        for y in group {
+            covered[x.to_u64()].push(y)
+        }
+    }
+}
+
+/// A set with `a` and `b` to which no partner of `a` can be added.
+fn Pairs.grow(p: Pairs, a: u32, b: u32) -> Vec<u32> {
+    let group: Vec<u32> = [a, b]
+    for x in p.near[a.to_u64()] {
+        if x != b && p.excludes_all(x, group) {
+            group.push(x)
+        }
+    }
+    move group
+}

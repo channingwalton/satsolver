@@ -303,24 +303,31 @@ fn Roster.add_hours(r: Roster, mut s: satsolver.Solver, x: Row) {
     }
 }
 
-/// Builds the search for a roster that obeys the rules and the limits.
+/// Builds the search for a roster that obeys the rules and the limits. `Search` is faster with a total.
 pub fn Roster.solver(r: Roster, limits: Limits) -> satsolver.Solver {
     let b = r.whole()
     let s = r.block_solver(b, [])
-    let all: Vec<u32> = []
-    for p in 0..r.people {
-        let mine = r.broken(b, p)
-        if limits.worst is .Some(most) {
-            s.add_at_most_count(mine, most)
-        }
-        for l in mine {
-            all.push(l)
+    if limits.worst is .Some(most) {
+        for p in 0..r.people {
+            s.add_at_most_count(r.broken(b, p), most)
         }
     }
     if limits.total is .Some(most) {
-        s.add_at_most_count(all, most)
+        s.add_at_most_count(r.all_broken(), most)
     }
     s
+}
+
+/// The literals that are true for the broken preferences of everybody, in the search for a whole roster.
+fn Roster.all_broken(r: Roster) -> Vec<u32> {
+    let b = r.whole()
+    let all: Vec<u32> = []
+    for p in 0..r.people {
+        for l in r.broken(b, p) {
+            all.push(l)
+        }
+    }
+    move all
 }
 
 /// Copies the block from the assignment that the search found into `plan`.

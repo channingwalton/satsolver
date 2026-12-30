@@ -1,0 +1,278 @@
+// Approximate prices for the rows of a linear relaxation, with the primal-dual hybrid gradient method and
+// restarts (Applegate et al., PDLP). In the relaxation, a variable can have any value from 0 to 1. The price
+// of a row says how much the total decreases if the bound of the row increases by one.
+//
+// The numbers here are not exact, and no answer depends on that: `relax.blood` makes a constraint from any
+// prices, with integers only. Better prices give a stronger constraint, not a safer one.
+namespace satsolver
+
+// The method checks its progress, and can restart, after this number of steps.
+const STEPS_PER_CHECK: u64 = 50
+const MOST_STEPS: u64 = 12000
+// The method stops when the error is this small. The unit is about one part of the total.
+const SMALL_ERROR: f64 = 0.0005
+const SCALE_ROUNDS: u64 = 8
+const NORM_ROUNDS: u64 = 30
+// The part of the largest safe step to use, because the norm of the matrix is an estimate.
+const STEP_SAFETY: f64 = 0.95
+// Restart when the error is below this part of the error at the last restart, or when the current run has
+// this part of all steps.
+const RESTART_ERROR: f64 = 0.3
+const RESTART_LENGTH: f64 = 0.4
+const TINY: f64 = 0.000000001
+
+/// The rows and costs, with a scale for each row and variable that gives the coefficients similar sizes.
+struct Scaled {
+    starts: Vec<u64>
+    vars: Vec<u32>
+    coefs: Vec<f64>
+    bounds: Vec<f64>
+    costs: Vec<f64>
+    /// The scaled value of a variable that is true.
+    tops: Vec<f64>
+    row_scale: Vec<f64>
+}
+
+fn Scaled.new(m: Rows, costs: Vec<i64>) -> Scaled {
+    let p = Scaled {
+        starts: m.starts.clone()
+        vars: m.vars.clone()
+        coefs: [a.to_f64() for a in m.coefs]
+        bounds: [b.to_f64() for b in m.bounds]
+        costs: [c.to_f64() for c in costs]
+        tops: Vec.filled(costs.len(), 1.0f64)
+        row_scale: Vec.filled(m.len(), 1.0f64)
+    }
+    for _round in 0..SCALE_ROUNDS {
+        p.balance_rows()
+        p.balance_vars()
+    }
+    p
+}
+
+fn Scaled.balance_rows(mut p: Scaled) {
+    for i in 0..p.bounds.len() {
+        let most: f64 = 0.0
+        for t in p.starts[i]..p.starts[i + 1] {
+            most = std.f64.max(most, p.coefs[t].abs())
+        }
+        if most > 0.0 {
+            let scale = 1.0 / most.sqrt()
+            for t in p.starts[i]..p.starts[i + 1] {
+                p.coefs[t] = p.coefs[t] * scale
+            }
+            p.bounds[i] = p.bounds[i] * scale
+            p.row_scale[i] = p.row_scale[i] * scale
+        }
+    }
+}
+
+fn Scaled.balance_vars(mut p: Scaled) {
+    let most: Vec<f64> = Vec.filled(p.costs.len(), 0.0f64)
+    for t in 0..p.coefs.len() {
+        let v = p.vars[t].to_u64()
+        most[v] = std.f64.max(most[v], p.coefs[t].abs())
+    }
+    let scale: Vec<f64> = [if x > 0.0 { 1.0 / x.sqrt() } else { 1.0 } for x in most]
+    for t in 0..p.coefs.len() {
+        p.coefs[t] = p.coefs[t] * scale[p.vars[t].to_u64()]
+    }
+    for v in 0..scale.len() {
+        p.costs[v] = p.costs[v] * scale[v]
+        p.tops[v] = p.tops[v] / scale[v]
+    }
+}
+
+/// The left side of row `i`.
+@inline
+fn Scaled.row_sum(p: Scaled, i: u64, values: Vec<f64>) -> f64 {
+    let sum: f64 = 0.0
+    for t in p.starts[i]..p.starts[i + 1] {
+        sum += p.coefs[t] * values[p.vars[t].to_u64()]
+    }
+    sum
+}
+
+/// Adds `by` times row `i` to `out`.
+@inline
+fn Scaled.add_row(p: Scaled, i: u64, by: f64, mut out: Vec<f64>) {
+    for t in p.starts[i]..p.starts[i + 1] {
+        let v = p.vars[t].to_u64()
+        out[v] = out[v] + by * p.coefs[t]
+    }
+}
+
+/// An estimate of the largest factor by which the matrix can stretch a vector, from power iteration.
+fn Scaled.norm(p: Scaled) -> f64 {
+    let v: Vec<f64> = [1.0 + (k % 7).to_f64() for k in 0..p.costs.len()]
+    let size = length(v)
+    for _round in 0..NORM_ROUNDS {
+        let next: Vec<f64> = Vec.filled(v.len(), 0.0f64)
+        for i in 0..p.bounds.len() {
+            p.add_row(i, p.row_sum(i, v) / size, mut next)
+        }
+        v = move next
+        size = length(v)
+    }
+    std.f64.max(size, TINY).sqrt()
+}
+
+fn length(v: Vec<f64>) -> f64 {
+    let sum: f64 = 0.0
+    for x in v {
+        sum += x * x
+    }
+    sum.sqrt()
+}
+
+fn distance(a: Vec<f64>, b: Vec<f64>) -> f64 {
+    let sum: f64 = 0.0
+    for k in 0..a.len() {
+        sum += (a[k] - b[k]) * (a[k] - b[k])
+    }
+    sum.sqrt()
+}
+
+/// Values for the variables and prices for the rows. `reduced` has the cost of each variable after the
+/// prices of its rows.
+struct Point { values: Vec<f64>, prices: Vec<f64>, reduced: Vec<f64> }
+
+/// How good a point is: the lower bound that its prices give, and an error that is zero at the optimum.
+@derive(Copy)
+struct Quality { bound: f64, error: f64 }
+
+fn Point.zero(vars: u64, rows: u64) -> Point {
+    Point { values: Vec.filled(vars, 0.0f64), prices: Vec.filled(rows, 0.0f64), reduced: Vec.filled(vars, 0.0f64) }
+}
+
+fn Point.scaled_by(x: Point, by: f64) -> Point {
+    Point { values: [a * by for a in x.values], prices: [a * by for a in x.prices], reduced: [a * by for a in x.reduced] }
+}
+
+/// The state of the method.
+struct Descent {
+    p: Scaled
+    now: Point
+    /// The sum of the points since the last restart, and their number.
+    sum: Point
+    run: u64
+    /// The point of the last restart, and its error.
+    from: Point
+    from_error: f64
+    /// The values that the next step of the prices uses.
+    ahead: Vec<f64>
+    step: f64
+    /// The balance between the steps of the prices and those of the values.
+    weight: f64
+    best_bound: f64
+    best_prices: Vec<f64>
+}
+
+fn Descent.new(m: Rows, costs: Vec<i64>) -> Descent {
+    let p = Scaled.new(m, costs)
+    let zero = Point.zero(costs.len(), m.len())
+    let now = zero.clone()
+    now.reduced = p.costs.clone()
+    let step = STEP_SAFETY / p.norm()
+    let weight = std.f64.max(length(p.costs), TINY) / std.f64.max(length(p.bounds), TINY)
+    let ahead = zero.values.clone()
+    let best_prices = zero.prices.clone()
+    Descent { p, now: now.clone(), sum: zero, run: 0, from: now, from_error: std.f64.INFINITY, ahead, step, weight, best_bound: std.f64.NEG_INFINITY, best_prices }
+}
+
+/// Moves the values against their reduced costs, then the prices towards the rows that are too large.
+fn Descent.advance(mut d: Descent) {
+    let by_value = d.step / d.weight
+    for v in 0..d.now.values.len() {
+        let old = d.now.values[v]
+        let x = std.f64.min(std.f64.max(old - by_value * d.now.reduced[v], 0.0), d.p.tops[v])
+        d.now.values[v] = x
+        d.ahead[v] = 2.0 * x - old
+        d.sum.values[v] = d.sum.values[v] + x
+    }
+    let by_price = d.step * d.weight
+    for i in 0..d.now.prices.len() {
+        let old = d.now.prices[i]
+        let y = std.f64.max(old + by_price * (d.p.row_sum(i, d.ahead) - d.p.bounds[i]), 0.0)
+        if y != old {
+            d.p.add_row(i, y - old, mut d.now.reduced)
+            d.now.prices[i] = y
+        }
+        d.sum.prices[i] = d.sum.prices[i] + y
+    }
+    for v in 0..d.now.reduced.len() {
+        d.sum.reduced[v] = d.sum.reduced[v] + d.now.reduced[v]
+    }
+    d.run += 1
+}
+
+fn Descent.quality(d: Descent, x: Point) -> Quality {
+    let bound: f64 = 0.0
+    let excess: f64 = 0.0
+    for i in 0..x.prices.len() {
+        bound -= x.prices[i] * d.p.bounds[i]
+        let over = std.f64.max(d.p.row_sum(i, x.values) - d.p.bounds[i], 0.0)
+        excess += over * over
+    }
+    let cost: f64 = 0.0
+    for v in 0..x.values.len() {
+        bound += std.f64.min(x.reduced[v], 0.0) * d.p.tops[v]
+        cost += x.values[v] * d.p.costs[v]
+    }
+    let gap = (cost - bound).abs() / (1.0 + cost.abs() + bound.abs())
+    Quality { bound, error: (excess * d.weight).sqrt() + gap }
+}
+
+fn Descent.keep_best(mut d: Descent, x: Point, bound: f64) {
+    if bound > d.best_bound {
+        d.best_bound = bound
+        d.best_prices = x.prices.clone()
+    }
+}
+
+/// Looks at the current point and the average, and restarts from the better one if it is time.
+/// Returns the smaller error.
+fn Descent.check(mut d: Descent, steps: u64) -> f64 {
+    let mean = d.sum.scaled_by(1.0 / d.run.to_f64())
+    let a = d.quality(d.now)
+    let b = d.quality(mean)
+    d.keep_best(d.now, a.bound)
+    d.keep_best(mean, b.bound)
+    let error = std.f64.min(a.error, b.error)
+    if error < RESTART_ERROR * d.from_error || d.run.to_f64() >= RESTART_LENGTH * steps.to_f64() {
+        if b.error <= a.error {
+            d.now = move mean
+        }
+        d.restart(error)
+    }
+    error
+}
+
+fn Descent.restart(mut d: Descent, error: f64) {
+    let moved = distance(d.now.values, d.from.values)
+    let priced = distance(d.now.prices, d.from.prices)
+    if moved > TINY && priced > TINY {
+        d.weight = (d.weight * priced / moved).sqrt()
+    }
+    d.from = d.now.clone()
+    d.from_error = error
+    d.sum = Point.zero(d.now.values.len(), d.now.prices.len())
+    d.run = 0
+}
+
+/// Prices of at least zero for the rows, which make the lower bound on the total of the costs as large as
+/// possible. Stops early when the bound is above `enough`.
+fn Rows.prices(m: Rows, costs: Vec<i64>, enough: f64) -> Vec<f64> {
+    let d = Descent.new(m, costs)
+    let steps: u64 = 0
+    while steps < MOST_STEPS {
+        for _k in 0..STEPS_PER_CHECK {
+            d.advance()
+        }
+        steps += STEPS_PER_CHECK
+        if d.check(steps) < SMALL_ERROR || d.best_bound > enough {
+            break
+        }
+    }
+    [d.best_prices[i] * d.p.row_scale[i] for i in 0..m.len()]
+}
