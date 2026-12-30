@@ -29,16 +29,12 @@ fn Roster.add_consultant(r: Roster, mut s: satsolver.Solver, x: Row) {
     }
 }
 
-/// Checks the rule for one person. This works from clock times and shares no rule code with the search.
-fn Roster.accepts_consultant(r: Roster, person: u64, plan: Vec<u8>) -> bool {
-    for d in 0..r.days {
-        let k = plan[person * r.days + d].to_u64()
-        if k == r.shifts.len() || r.agrees(person) {
-            continue
-        }
-        for m in r.shifts[k].start..r.shifts[k].end {
+/// The final check: reports whether all work is from 07:00 to 19:00 and from Monday to Friday.
+fn accepts_plain_time(works: Vec<Work>) -> bool {
+    for w in works {
+        for m in w.start..w.end {
             let hour = m / 60 % 24
-            if hour < 7 || hour >= 19 || (d + m / DAY) % 7 >= 5 {
+            if hour < 7 || hour >= 19 || m / DAY % 7 >= 5 {
                 return false
             }
         }

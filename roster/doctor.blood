@@ -283,26 +283,12 @@ fn Roster.add_weekends(r: Roster, mut s: satsolver.Solver, x: Row, one_in: u64) 
     add_known_at_most(mut s, worked, r.most_weekends(one_in))
 }
 
-// ---- The final check ----
-// Like `accepts_times`, this works from clock times and shares no rule code with the search.
+// ---- The final check, see `check.blood` ----
 
-/// The start and the end of the work on one day. Day `d` starts at minute `d * DAY`.
-@derive(Copy)
-struct Work { start: u64, end: u64 }
-
-/// Checks the contract rules for one person.
-fn Roster.accepts_doctor(r: Roster, person: u64, plan: Vec<u8>, one_in: u64) -> bool {
-    let works: Vec<Work> = []
-    for d in 0..r.days {
-        let k = plan[person * r.days + d].to_u64()
-        if k == r.shifts.len() {
-            continue
-        }
-        let w = Work { start: d * DAY + r.shifts[k].start, end: d * DAY + r.shifts[k].end }
-        if w.end - w.start > 13 * 60 {
-            return false
-        }
-        works.push(w)
+/// Checks the contract rules for the shifts of one person.
+fn Roster.accepts_doctor(r: Roster, works: Vec<Work>, one_in: u64) -> bool {
+    if (works.any { w => w.end - w.start > 13 * 60 }) {
+        return false
     }
     // A shift of at most 13 hours can reach one day after the roster.
     let busy = busy_days(works, r.days + 2)
