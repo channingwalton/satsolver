@@ -3,7 +3,7 @@
 _.path = ["~/.blood/bin"]
 
 [tasks.commit-check]
-description = "Lint with automatic fixes, complexity check, clean build of both programs, then all Blood and Python tests"
+description = "Refresh the Blood skill, lint with automatic fixes, complexity check, clean build of both programs, then all Blood and Python tests"
 run = '''
 #!/usr/bin/env bash
 set -euo pipefail
@@ -15,6 +15,12 @@ trap 'rm -rf "$db"' EXIT
 rm -f build/satsolver build/roster
 mkdir -p build
 blood check --db "$db"
+# The Blood skill must describe the version that workspace.blood pins, so copy it from that toolchain.
+version=$(sed -nE 's/^ *toolchain: "([0-9.]+)".*/\1/p' workspace.blood)
+skill="$HOME/.blood/toolchains/v${version:?}/share/skill"
+rm -rf .agents/skills/blood
+mkdir -p .agents/skills/blood
+cp -R "$skill/SKILL.md" "$skill/references" .agents/skills/blood/
 # This writes the automatic fixes to the source files, and stops the check on errors and remaining warnings.
 blood lint --fix --db "$db"
 # Blood exits with 0 when it finds only advice, so count the findings to stop on advice too.

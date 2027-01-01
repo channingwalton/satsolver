@@ -34,6 +34,10 @@ jobs:
 
       - run: mise run commit-check
 
-      # commit-check repairs some lint findings in place, so a repaired file means that the commit was not clean.
-      - name: Verify that lint changed no files
-        run: git diff --exit-code
+      # commit-check repairs some lint findings and refreshes the Blood skill, so a changed or new file means
+      # that the commit was not clean.
+      - name: Verify that commit-check changed no files
+        run: |
+          git diff --exit-code
+          git status --porcelain
+          test -z "$(git status --porcelain)"
